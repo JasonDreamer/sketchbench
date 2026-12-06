@@ -85,8 +85,11 @@ const vec2 = (v: unknown, d: [number, number]): [number, number] => {
   return d;
 };
 
-/** レイヤーのフレームでの不透明度と、出力→レイヤーUVの逆変換 */
-export function placement(s: LayerSettings, lf: number, w: number, h: number): { opacity: number; inv: InvTransform } {
+/**
+ * レイヤーのフレームでの不透明度と、出力→レイヤーUVの逆変換。w・h は出力の大きさ、lw・lh はレイヤーの大きさ
+ * (ふつうは出力と同じ。プリコンポーズは参照先の作品の大きさ)。位置の既定は出力の中央、アンカーの既定はレイヤーの中央
+ */
+export function placement(s: LayerSettings, lf: number, w: number, h: number, lw = w, lh = h): { opacity: number; inv: InvTransform } {
   const tr = s.transform ?? {};
   const center: [number, number] = [w / 2, h / 2];
   const position = vec2(evaluate("vec2", tr.position, lf), center);
@@ -95,8 +98,8 @@ export function placement(s: LayerSettings, lf: number, w: number, h: number): {
   const sc = evaluate(typeof raw === "number" ? "float" : "vec2", tr.scale, lf);
   const scale = vec2(sc, [1, 1]);
   const rotation = Number(evaluate("float", tr.rotation, lf) ?? 0) || 0;
-  const anchor = vec2(evaluate("vec2", tr.anchor, lf), center);
+  const anchor = vec2(evaluate("vec2", tr.anchor, lf), [lw / 2, lh / 2]);
   const op = evaluate("float", s.opacity, lf);
   const opacity = Math.max(0, Math.min(1, op === undefined || op === null ? 1 : Number(op)));
-  return { opacity, inv: inverseTransform(w, h, position, scale, rotation, anchor) };
+  return { opacity, inv: inverseTransform(lw, lh, position, scale, rotation, anchor) };
 }

@@ -339,7 +339,7 @@ export class Compositor {
 
 /**
  * 変形(位置・スケール・回転・アンカー)の逆変換。出力のピクセル P = position + R·S·(L − anchor)。
- * L はレイヤーの座標(出力と同じ大きさで測る。内部解像度は関係ない)。rotation は度で、時計回りが正
+ * L はレイヤーの座標(w・h はレイヤーの大きさ。ふつうは出力と同じで、内部解像度は関係ない)。rotation は度で、時計回りが正
  */
 export function inverseTransform(w: number, h: number, position: [number, number], scale: [number, number], rotation: number, anchor: [number, number]): InvTransform {
   const r = (rotation * Math.PI) / 180;

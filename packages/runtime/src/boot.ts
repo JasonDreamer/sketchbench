@@ -238,7 +238,7 @@ async function exportJob() {
         output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.StreamTarget(writable, { chunked: true }) });
         source = new mb.CanvasSource(engine.output, { codec, bitrate, keyFrameInterval: 2 });
         output.addVideoTrack(source, { frameRate: fps[0] / fps[1] });
-        if ((engine.project.audio ?? []).length > 0) {
+        if (engine.hasAudio()) {
           // 音量の正規化(指定があれば)はRustコアがジョブの設定でかける
           const r = await fetch(`/work/${encodeURIComponent(work)}/mixdown/${from}-${to}@${SR}?job=${job}`);
           if (!r.ok) throw new Error(`音声をミックスできない: ${await r.text()}`);

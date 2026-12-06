@@ -255,7 +255,7 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
     // ProRes: 音声をミックスして一時ファイルにし(MP4はページが取りに来るが、ProRes は ffmpeg に直接渡す)、ffmpeg を起動する
     let mut loudness = None;
     let (encoder, audio_tmp) = if opt.format == "prores" {
-        let audio_tmp = if p.audio.is_empty() {
+        let audio_tmp = if !crate::audio::has_audio(&dir, &p) {
             None
         } else {
             let mut pcm = crate::audio::mixdown(&dir, &p, 48000, from, to)?;

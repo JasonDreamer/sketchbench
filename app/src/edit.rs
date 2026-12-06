@@ -35,8 +35,13 @@ pub enum Op {
     SetEventMap { event_map: Value },
     #[serde(rename_all = "camelCase")]
     SetCcMap { cc_map: Value },
-    /// スケッチを置いたレイヤーを末尾に足す(作品全体の長さ)
-    AddLayer { sketch: String },
+    /// スケッチを置いたレイヤーを末尾に足す(作品全体の長さ)。comp(作品名)を渡すとプリコンポーズのレイヤー(参照先の尺)
+    AddLayer {
+        #[serde(default)]
+        sketch: String,
+        #[serde(default)]
+        comp: Option<String>,
+    },
     /// レイヤー構成を丸ごと置き換える
     SetLayers { layers: Vec<Value> },
     /// キーフレームを1つ打つ(同じフレームにあれば置き換える)。対象は param か、クリップのフィールド
@@ -172,7 +177,8 @@ impl Op {
             Op::SetParam { name, .. } => format!("{name} を変更"),
             Op::SetEventMap { .. } => "イベント対応表を変更".into(),
             Op::SetCcMap { .. } => "CC割り当てを変更".into(),
-            Op::AddLayer { sketch } => format!("{sketch} のレイヤーを追加"),
+            Op::AddLayer { comp: Some(c), .. } => format!("作品 {c} のプリコンポーズを追加"),
+            Op::AddLayer { sketch, .. } => format!("{sketch} のレイヤーを追加"),
             Op::SetKey { target, frame, .. } => format!("{} にキーを打つ(フレーム {frame})", target.describe()),
             Op::DeleteKey { target, frame } => format!("{} のキーを消す(フレーム {frame})", target.describe()),
             Op::SetKeys { target, keys } => format!("{} のキーを{}個に置き換え", target.describe(), keys.len()),
@@ -357,21 +363,46 @@ impl Editor {
                 sort_keys(&mut keys);
                 o.insert("keys".into(), json!(keys));
             }
-            Op::AddLayer { sketch } => {
+            Op::AddLayer { sketch, comp } => {
                 let dur = v["duration"].as_i64().unwrap_or(300);
+                // プリコンポーズ: 兄弟の作品を参照する。自分自身や、自分を参照している作品は循環になるので断る
+                let comp = match comp {
+                    Some(c) => {
+                        let name = crate::workspace::comp_name(&c).or_else(|| crate::workspace::comp_name(&format!("../{c}"))).ok_or(format!("作品名 {c} が正しくない"))?;
+                        let works = dir.parent().ok_or("作品の場所が分からない")?;
+                        let ws = works.parent().ok_or("作業フォルダが分からない")?;
+                        let me = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        let target = crate::workspace::work_dir(ws, &name).ok_or(format!("作品 {name} がない"))?;
+                        if name == me {
+                            return Err("作品を自分自身の中に置くことはできない".into());
+                        }
+                        let refs = crate::workspace::comp_closure(ws, &name)?;
+                        if refs.contains(&me) {
+                            return Err(format!("作品 {name} がこの作品を参照しているので、置くと循環する"));
+                        }
+                        let p = crate::workspace::read_project(&target)?;
+                        let fps = v["fps"].as_array().map(|f| f[0].as_f64().unwrap_or(30.0) / f[1].as_f64().unwrap_or(1.0).max(1.0)).unwrap_or(30.0);
+                        let len = ((p.duration as f64 / p.fps_f64()) * fps).round() as i64;
+                        Some((name, len.clamp(1, dur)))
+                    }
+                    None => None,
+                };
                 let ls = v["layers"].as_array_mut().ok_or("layers がない")?;
                 let mut n = ls.len() + 1;
                 while ls.iter().any(|l| l["id"] == format!("L{n}")) {
                     n += 1;
                 }
                 let id = format!("L{n}");
-                ls.push(json!({ "id": id, "sketch": sketch, "start": 0, "end": dur, "offset": 0, "speed": 1, "blend": "normal", "opacity": 1, "params": {} }));
+                match comp {
+                    Some((name, len)) => ls.push(json!({ "id": id, "comp": format!("../{name}"), "start": 0, "end": len, "offset": 0, "speed": 1, "blend": "normal", "opacity": 1 })),
+                    None => ls.push(json!({ "id": id, "sketch": sketch, "start": 0, "end": dur, "offset": 0, "speed": 1, "blend": "normal", "opacity": 1, "params": {} })),
+                }
                 result = json!({ "layer": id });
             }
             Op::UpdateLayer { layer, set } => {
                 let l = layer_mut(&mut v, &layer)?;
                 for (k, val) in set {
-                    if k == "id" || k == "sketch" {
+                    if k == "id" || k == "sketch" || k == "comp" {
                         return Err(format!("{k} は変えられない"));
                     }
                     if val.is_null() {

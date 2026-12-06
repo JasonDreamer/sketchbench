@@ -92,10 +92,13 @@ fn layer_item_schema() -> Value {
     let either = |ts: &Value| json!({ "oneOf": [ ts.clone(), keyed_schema(ts) ] });
     json!({
         "type": "object",
-        "required": ["id", "sketch"],
+        "required": ["id"],
+        // スケッチを置くレイヤーか、別の作品を置くレイヤー(プリコンポーズ)のどちらか
+        "oneOf": [ { "required": ["sketch"] }, { "required": ["comp"] } ],
         "properties": {
             "id": { "type": "string" },
             "sketch": { "type": "string" },
+            "comp": { "type": "string", "pattern": "^\\.\\./[^/\\\\]+/?$" },
             "params": { "type": "object" },
             "tracks": { "type": "object" },
             "start": { "type": "integer", "minimum": 0 },
@@ -182,6 +185,13 @@ pub fn validate(dir: &Path) -> Value {
             } else if !ids.contains(&m) {
                 errors.push(format!("/layers/{i}/matte/layer: レイヤー {m} がない"));
             }
+        }
+    }
+    // プリコンポーズの参照先があるか、循環していないか(作業フォルダは作品フォルダの2つ上)
+    let has_comp = v["layers"].as_array().into_iter().flatten().any(|l| l.get("comp").is_some());
+    if let (true, Some(ws), Some(name)) = (has_comp, dir.parent().and_then(|p| p.parent()), dir.file_name()) {
+        if let Err(e) = crate::workspace::comp_closure(ws, &name.to_string_lossy()) {
+            errors.push(format!("/layers: {e}"));
         }
     }
     let decls = crate::read_declarations(dir);

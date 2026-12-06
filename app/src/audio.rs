@@ -309,6 +309,32 @@ pub fn analysis_cached(work_dir: &Path, asset: &Path) -> Result<String, String> 
 
 /// 作品の音声トラックをミックスする。範囲は作品のフレーム [from, to)。戻り値はステレオのインターリーブ。
 pub fn mixdown(work_dir: &Path, p: &Project, sr: u32, from: u64, to: u64) -> Result<Vec<f32>, String> {
+    mixdown_depth(work_dir, p, sr, from, to, 0)
+}
+
+/// 鳴らす音があるか(自分の音声トラックか、速さ1のプリコンポーズの先の音声)
+pub fn has_audio(work_dir: &Path, p: &Project) -> bool {
+    fn go(work_dir: &Path, p: &Project, depth: u32) -> bool {
+        if !p.audio.is_empty() {
+            return true;
+        }
+        depth < MAX_COMP_DEPTH
+            && p.layers.iter().any(|l| {
+                let Some(Ok(name)) = l.comp() else { return false };
+                if (l.rest.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0) - 1.0).abs() > 1e-9 {
+                    return false;
+                }
+                let Some(dir) = work_dir.parent().map(|w| w.join(&name)) else { return false };
+                crate::workspace::read_project(&dir).map(|np| go(&dir, &np, depth + 1)).unwrap_or(false)
+            })
+    }
+    go(work_dir, p, 0)
+}
+
+/// プリコンポーズの入れ子の深さの上限(循環は読み込みで断るが、念のため)
+const MAX_COMP_DEPTH: u32 = 16;
+
+fn mixdown_depth(work_dir: &Path, p: &Project, sr: u32, from: u64, to: u64, depth: u32) -> Result<Vec<f32>, String> {
     let fps = p.fps_f64();
     let t0 = from as f64 / fps;
     let len = (((to - from) as f64 / fps) * sr as f64).round() as usize;
@@ -325,6 +351,37 @@ pub fn mixdown(work_dir: &Path, p: &Project, sr: u32, from: u64, to: u64) -> Res
             }
             out[i * 2] += stereo[src as usize * 2] * gain;
             out[i * 2 + 1] += stereo[src as usize * 2 + 1] * gain;
+        }
+    }
+    // プリコンポーズのレイヤー: 参照先の作品のミックスを、レイヤーの区間 [start, end) に置く。
+    // 速さを変えたレイヤーは音を伸び縮みさせないので入れない
+    if depth < MAX_COMP_DEPTH {
+        for l in &p.layers {
+            let Some(Ok(name)) = l.comp() else { continue };
+            let num = |k: &str, d: f64| l.rest.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+            if (num("speed", 1.0) - 1.0).abs() > 1e-9 {
+                continue;
+            }
+            let Some(dir) = work_dir.parent().map(|w| w.join(&name)) else { continue };
+            let Ok(np) = crate::workspace::read_project(&dir) else { continue };
+            let sub = mixdown_depth(&dir, &np, sr, 0, np.duration, depth + 1)?;
+            if sub.is_empty() {
+                continue;
+            }
+            let (start, end) = (num("start", 0.0) / fps, num("end", p.duration as f64) / fps);
+            let offset = num("offset", 0.0) / fps;
+            for i in 0..len {
+                let t = t0 + i as f64 / sr as f64;
+                if t < start || t >= end {
+                    continue;
+                }
+                let src = ((t - start + offset) * sr as f64).round() as i64;
+                if src < 0 || (src as usize) * 2 + 1 >= sub.len() {
+                    continue;
+                }
+                out[i * 2] += sub[src as usize * 2];
+                out[i * 2 + 1] += sub[src as usize * 2 + 1];
+            }
         }
     }
     Ok(out)

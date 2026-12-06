@@ -30,26 +30,65 @@ pub fn typecheck(ws: &Path, work: &str) -> Value {
     json!({ "errors": errors })
 }
 
+/// 作品のスケッチの変換エラー。プリコンポーズで参照している作品のものも(作品名を付けて)入れる
+fn compile_errors(core: &Arc<Core>, work: &str, dir: &Path, compile: &mut Vec<Value>) {
+    let Ok(p) = workspace::read_project(dir) else { return };
+    if p.layers.iter().any(|l| l.comp().is_some()) {
+        match workspace::comp_closure(&core.ws, work) {
+            Err(e) => compile.push(json!({ "message": e })),
+            Ok(works) => {
+                for w in works {
+                    if let Some(d) = workspace::work_dir(&core.ws, &w) {
+                        let mut sub = vec![];
+                        sketch_errors(core, &d, &mut sub);
+                        compile.extend(sub.into_iter().map(|mut e| {
+                            e["work"] = json!(w);
+                            e
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    sketch_errors(core, dir, compile);
+}
+
+fn sketch_errors(core: &Arc<Core>, dir: &Path, compile: &mut Vec<Value>) {
+    let Ok(p) = workspace::read_project(dir) else { return };
+    for l in &p.layers {
+        if let Some(r) = l.comp() {
+            if let Err(e) = r {
+                compile.push(json!({ "layer": l.id, "message": e }));
+            }
+            continue;
+        }
+        match workspace::sketch_entry(dir, &l.sketch) {
+            Some((f, "isf")) => {
+                let src = std::fs::read_to_string(&f).unwrap_or_default();
+                if let Err(e) = isf::parse(&src) {
+                    compile.push(json!({ "file": f, "message": format!("ISFのJSONを読めない: {e:?}") }));
+                }
+            }
+            Some((f, _)) => {
+                if let Err(d) = core.cache.get(&f) {
+                    compile.extend(d.into_iter().map(|x| json!({ "file": x.file, "message": x.message })));
+                }
+            }
+            None => compile.push(json!({ "layer": l.id, "message": format!("{} に sketch.ts も shader.fs もない", l.sketch) })),
+        }
+    }
+}
+
 pub fn collect(core: &Arc<Core>, work: &str, dir: &Path) -> Value {
     let mut compile = vec![];
     let mut layers = vec![];
+    compile_errors(core, work, dir, &mut compile);
     if let Ok(p) = workspace::read_project(dir) {
         for l in &p.layers {
-            match workspace::sketch_entry(dir, &l.sketch) {
-                Some((f, "isf")) => {
-                    let src = std::fs::read_to_string(&f).unwrap_or_default();
-                    if let Err(e) = isf::parse(&src) {
-                        compile.push(json!({ "file": f, "message": format!("ISFのJSONを読めない: {e:?}") }));
-                    }
-                }
-                Some((f, _)) => {
-                    if let Err(d) = core.cache.get(&f) {
-                        compile.extend(d.into_iter().map(|x| json!({ "file": x.file, "message": x.message })));
-                    }
-                }
-                None => compile.push(json!({ "layer": l.id, "message": format!("{} に sketch.ts も shader.fs もない", l.sketch) })),
+            match l.comp() {
+                Some(Ok(w)) => layers.push(json!({ "id": l.id, "comp": w })),
+                _ => layers.push(json!({ "id": l.id, "sketch": l.sketch })),
             }
-            layers.push(json!({ "id": l.id, "sketch": l.sketch }));
         }
     }
     // 実行時の例外: プレビューと書き出しのWebViewのログ(新しい順に最大20件)

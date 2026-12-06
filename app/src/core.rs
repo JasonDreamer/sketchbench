@@ -174,7 +174,10 @@ impl Core {
                 return;
             }
         };
-        let _ = w.watch(&dir, RecursiveMode::Recursive);
+        // プリコンポーズで参照している作品の変更でも読み直すので、works/ 全体を見て絞る
+        let works = dir.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| dir.clone());
+        let own = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let _ = w.watch(&works, RecursiveMode::Recursive);
         *self.watcher.lock().unwrap() = Some(w);
         let me = self.clone();
         std::thread::spawn(move || {
@@ -193,13 +196,30 @@ impl Core {
                 while let Ok(ev) = rx.recv_timeout(Duration::from_millis(30)) {
                     push(ev);
                 }
+                let skip = |p: &str| p.starts_with(".cache") || p.starts_with("renders") || p.starts_with(".git");
                 let rel: Vec<String> = paths
                     .iter()
                     .filter_map(|p| p.strip_prefix(&dir).ok())
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .filter(|p| !p.starts_with(".cache") && !p.starts_with("renders") && !p.starts_with(".git"))
+                    .filter(|p| !skip(p))
                     .collect();
-                if rel.is_empty() {
+                // 参照している作品の中の変更("../<作品名>/<場所>")
+                let others: Vec<(String, String)> = paths
+                    .iter()
+                    .filter_map(|p| p.strip_prefix(&works).ok())
+                    .filter_map(|p| {
+                        let s = p.to_string_lossy().replace('\\', "/");
+                        let (w, r) = s.split_once('/')?;
+                        (w != own && !skip(r)).then(|| (w.to_string(), r.to_string()))
+                    })
+                    .collect();
+                let nested: Vec<(String, String)> = if others.is_empty() {
+                    vec![]
+                } else {
+                    let refs = workspace::comp_closure(&me.ws, &own).unwrap_or_default();
+                    others.into_iter().filter(|(w, _)| refs.contains(w)).collect()
+                };
+                if rel.is_empty() && nested.is_empty() {
                     continue;
                 }
                 if rel.iter().any(|p| p == "project.json") {
@@ -219,11 +239,14 @@ impl Core {
                         me.clock.configure(p.fps, p.duration, workspace::loop_range(&p));
                     }
                 }
-                // 音声の割り当てや素材が変わったらミックスを作り直す
-                if rel.iter().any(|p| p == "project.json" || p.starts_with("assets/")) {
+                // 音声の割り当てや素材が変わったらミックスを作り直す(参照先の作品のものも)
+                let audio_changed = |p: &String| p == "project.json" || p.starts_with("assets/");
+                if rel.iter().any(audio_changed) || nested.iter().any(|(_, r)| audio_changed(r)) {
                     me.rebuild_audio(dir.clone());
                 }
-                let payload = json!({ "rev": rev, "paths": rel, "unixMs": crate::clock::unix_ms() });
+                let mut all = rel.clone();
+                all.extend(nested.iter().map(|(w, r)| format!("../{w}/{r}")));
+                let payload = json!({ "rev": rev, "paths": all, "unixMs": crate::clock::unix_ms() });
                 let label = me.preview_label.lock().unwrap().clone();
                 let _ = me.app.emit_to(label.as_str(), "sb:reload", payload.clone());
                 let _ = me.app.emit_to("ui", "sb:reload", payload);
@@ -346,7 +369,7 @@ impl Core {
         let me = self.clone();
         std::thread::spawn(move || {
             let Ok(p) = workspace::read_project(&dir) else { return };
-            if p.audio.is_empty() {
+            if !crate::audio::has_audio(&dir, &p) {
                 me.player.set_buffer(Arc::new(vec![]));
                 me.clock.set_player(None);
                 return;

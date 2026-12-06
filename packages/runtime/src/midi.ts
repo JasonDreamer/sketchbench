@@ -99,13 +99,14 @@ export class MidiTrack {
 
 const cache = new Map<string, Promise<MidiData>>();
 export function fetchMidi(work: string, relFromWork: string): Promise<MidiData> {
-  if (!cache.has(relFromWork)) {
-    cache.set(relFromWork, fetch(`/work/${encodeURIComponent(work)}/midi/${relFromWork}`).then(async (r) => {
+  const key = `${work}/${relFromWork}`;
+  if (!cache.has(key)) {
+    cache.set(key, fetch(`/work/${encodeURIComponent(work)}/midi/${relFromWork}`).then(async (r) => {
       if (!r.ok) throw new Error(`${relFromWork} を読めない: ${await r.text()}`);
       return r.json();
     }));
   }
-  return cache.get(relFromWork)!;
+  return cache.get(key)!;
 }
 
 export function clearMidiCache() {

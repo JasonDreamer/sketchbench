@@ -562,7 +562,7 @@ export function App() {
       case "code":
         return (
           <Show when={work()} keyed fallback={<div class="hint">作品を開くとコードを編集できます。</div>}>
-            {(w) => <CodeEditor work={w} preferred={project()?.layers[0]?.sketch} status={setStatus} fail={fail} />}
+            {(w) => <CodeEditor work={w} preferred={project()?.layers.find((l) => l.sketch)?.sketch} status={setStatus} fail={fail} />}
           </Show>
         );
       case "assets":
@@ -763,13 +763,24 @@ export function App() {
         <form onSubmit={(ev) => { ev.preventDefault(); const fd = new FormData(ev.currentTarget); layerDialog.close(); edit({ op: "addLayer", sketch: String(fd.get("sketch")) }); }}>
           <label>スケッチ
             <select name="sketch">
-              <For each={[...new Set([...(project()?.layers.map((l) => l.sketch) ?? []), ...Object.keys(decls())])]}>{(sk) => <option value={sk}>{sk}</option>}</For>
+              <For each={[...new Set([...(project()?.layers.map((l) => l.sketch).filter(Boolean) ?? []), ...Object.keys(decls())])]}>{(sk) => <option value={sk}>{sk}</option>}</For>
             </select>
           </label>
           <p class="hint">新しいスケッチはエージェント(MCPの add_sketch)か、works/{work()}/sketches/ にフォルダを置いて作ります。</p>
           <div class="actions">
             <button type="button" onClick={() => layerDialog.close()}>やめる</button>
             <button type="submit">追加</button>
+          </div>
+        </form>
+        <form onSubmit={(ev) => { ev.preventDefault(); const fd = new FormData(ev.currentTarget); layerDialog.close(); edit({ op: "addLayer", comp: String(fd.get("comp")) }); }}>
+          <label>作品を重ねる(プリコンポーズ)
+            <select name="comp">
+              <For each={works().filter((w) => w !== work())}>{(w) => <option value={w}>{w}</option>}</For>
+            </select>
+          </label>
+          <p class="hint">別の作品を1枚のレイヤーとして置きます。中身を直すとここにも反映されます。</p>
+          <div class="actions">
+            <button type="submit" disabled={works().filter((w) => w !== work()).length === 0}>作品を追加</button>
           </div>
         </form>
       </dialog>

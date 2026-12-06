@@ -18,7 +18,10 @@ export interface ProjectLike {
 
 export interface LayerLike {
   id: string;
+  /** スケッチのフォルダ(プリコンポーズのレイヤーでは空) */
   sketch: string;
+  /** プリコンポーズ: 参照している作品("../<作品名>") */
+  comp?: string;
   params?: Record<string, unknown>;
   tracks?: Record<string, Record<string, Clip>>;
   start?: number;
@@ -35,6 +38,12 @@ export interface LayerLike {
 
 /** キーを打てるレイヤーの値(project.json での場所) */
 export const LAYER_PROPS = ["opacity", "transform.position", "transform.scale", "transform.rotation", "transform.anchor"] as const;
+
+/** レイヤーの中身の短い名前(スケッチの名前か、プリコンポーズの作品名) */
+export function layerLabel(l: LayerLike): string {
+  if (l.comp) return `作品 ${l.comp.replace(/^\.\.\//, "").replace(/\/$/, "")}`;
+  return (l.sketch ?? "").replace(/^sketches\//, "");
+}
 
 /** レイヤーの値を "transform.position" のような道筋で引く */
 export function propOf(l: LayerLike, path: string): unknown {

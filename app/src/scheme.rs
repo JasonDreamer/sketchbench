@@ -249,13 +249,23 @@ fn api_project(c: &Arc<Core>, work: &str) -> Response<Vec<u8>> {
     let rev = c.rev.load(std::sync::atomic::Ordering::SeqCst);
     // スケッチのURLの版はコードと素材が変わったときだけ変える(params の変更でsetupをやり直さない)
     let ver = workspace::code_version(&dir);
+    // プリコンポーズは参照先を入れ子までたどり、循環やない作品はそのレイヤーのエラーにする
+    let closure = if p.layers.iter().any(|l| l.comp().is_some()) { workspace::comp_closure(&c.ws, work).err() } else { None };
     let layers: Vec<Value> = p
         .layers
         .iter()
-        .map(|l| match workspace::sketch_entry(&dir, &l.sketch) {
+        .map(|l| match l.comp() {
+            Some(Err(e)) => json!({ "id": l.id, "sketch": l.sketch, "kind": "missing", "error": e, "params": l.params }),
+            Some(Ok(_)) if closure.is_some() => json!({ "id": l.id, "sketch": l.sketch, "kind": "missing", "error": closure.clone(), "params": l.params }),
+            Some(Ok(name)) => match workspace::work_dir(&c.ws, &name) {
+                Some(d) => json!({ "id": l.id, "sketch": l.sketch, "kind": "comp", "work": name, "url": format!("comp:{name}?v={}", workspace::code_version(&d)), "params": l.params }),
+                None => json!({ "id": l.id, "sketch": l.sketch, "kind": "missing", "error": format!("レイヤー {}: プリコンポーズの作品 {name} がない", l.id), "params": l.params }),
+            },
+            None => match workspace::sketch_entry(&dir, &l.sketch) {
             Some((_, "isf")) => json!({ "id": l.id, "sketch": l.sketch, "kind": "isf", "url": format!("/work/{work}/isf/{}?v={ver}", l.sketch), "params": l.params, "tracks": l.rest.get("tracks") }),
             Some(_) => json!({ "id": l.id, "sketch": l.sketch, "kind": "ts", "url": format!("/work/{work}/build/{}?v={ver}", l.sketch), "params": l.params, "tracks": l.rest.get("tracks") }),
             None => json!({ "id": l.id, "sketch": l.sketch, "kind": "missing", "params": l.params, "tracks": l.rest.get("tracks") }),
+            },
         })
         .collect();
     json_resp(json!({ "ok": true, "work": work, "project": p, "layers": layers, "rev": rev }))

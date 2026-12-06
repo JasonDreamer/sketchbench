@@ -301,7 +301,7 @@ async fn measure_loudness(app: AppHandle) -> CmdResult {
     let dir = c.work_dir()?;
     tauri::async_runtime::spawn_blocking(move || {
         let p = workspace::read_project(&dir)?;
-        if p.audio.is_empty() {
+        if !audio::has_audio(&dir, &p) {
             return Ok(serde_json::json!({ "audio": false }));
         }
         let pcm = audio::mixdown(&dir, &p, 48000, 0, p.duration)?;

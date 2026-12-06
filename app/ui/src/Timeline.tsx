@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { EASES, fpsOf, frameOf, keysOf, layerFrame, propOf, rowsOf, snapFrame, workFrame, xOf, type Clip, type LayerLike, type ProjectLike, type Row, type View } from "./timeline-model";
+import { EASES, fpsOf, frameOf, keysOf, layerFrame, layerLabel, propOf, rowsOf, snapFrame, workFrame, xOf, type Clip, type LayerLike, type ProjectLike, type Row, type View } from "./timeline-model";
 
 const SB = "http://sb.localhost";
 
@@ -163,7 +163,7 @@ export function Timeline(props: Props) {
       g.fillStyle = COLORS.row;
       if (r.kind !== "ruler") g.fillRect(v.gutter, top + 1, w - v.gutter, r.h - 2);
       g.fillStyle = COLORS.text;
-      const label = r.kind === "ruler" ? "" : r.kind === "markers" ? "マーカー" : r.kind === "audio" ? r.asset.replace(/^assets\//, "") : r.kind === "events" ? `イベント ${r.name}` : r.kind === "keys" ? `  ${r.layer}.${r.param ?? r.prop}` : r.kind === "layer" ? `${r.layer}  ${layerById(r.layer)?.sketch.replace(/^sketches\//, "") ?? ""}` : `${r.layer} ${r.track}`;
+      const label = r.kind === "ruler" ? "" : r.kind === "markers" ? "マーカー" : r.kind === "audio" ? r.asset.replace(/^assets\//, "") : r.kind === "events" ? `イベント ${r.name}` : r.kind === "keys" ? `  ${r.layer}.${r.param ?? r.prop}` : r.kind === "layer" ? `${r.layer}  ${(() => { const l = layerById(r.layer); return l ? layerLabel(l) : ""; })()}` : `${r.layer} ${r.track}`;
       g.fillText(label, 6, top + r.h / 2, v.gutter - 10);
       if (r.kind === "ruler") {
         const secs = 1 / (v.pxPerFrame * F); // 1pxあたりの秒

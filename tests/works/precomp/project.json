@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "width": 480,
+  "height": 270,
+  "fps": [
+    30,
+    1
+  ],
+  "duration": 90,
+  "seed": 1,
+  "layers": [
+    {
+      "id": "bg",
+      "comp": "../comp"
+    },
+    {
+      "id": "seq",
+      "comp": "../seq",
+      "start": 0,
+      "end": 90,
+      "transform": {
+        "position": [
+          120,
+          200
+        ],
+        "scale": 0.35
+      },
+      "opacity": 0.9
+    },
+    {
+      "id": "inner",
+      "comp": "../precomp-inner",
+      "start": 10,
+      "end": 90,
+      "blend": "screen",
+      "transform": {
+        "position": [
+          330,
+          130
+        ],
+        "rotation": {
+          "value": 0,
+          "keys": [
+            {
+              "frame": 0,
+              "value": 0
+            },
+            {
+              "frame": 60,
+              "value": 30
+            }
+          ]
+        }
+      },
+      "offset": 60
+    }
+  ]
+}

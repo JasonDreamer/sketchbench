@@ -4,7 +4,7 @@
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Pane } from "tweakpane";
 import { evaluate, isKeyed } from "../../../packages/runtime/src/keyframes";
-import { layerFrame, propOf, type LayerLike, type ProjectLike } from "./timeline-model";
+import { layerFrame, layerLabel, propOf, type LayerLike, type ProjectLike } from "./timeline-model";
 import { invoke } from "@tauri-apps/api/core";
 import { isfInputs, type IsfInput } from "../../../packages/runtime/src/isf";
 
@@ -220,7 +220,7 @@ export function ParamPanel(props: {
     pane = new Pane({ container: host });
     // 上のレイヤー(layers の後ろ)から並べる
     for (const l of [...props.project.layers].reverse()) {
-      const folder = pane.addFolder({ title: `${l.id}  ${l.sketch.replace(/^sketches\//, "")}` });
+      const folder = pane.addFolder({ title: `${l.id}  ${layerLabel(l)}` });
       layerRows(folder, l);
       for (const [name, d] of Object.entries<any>(props.decls?.[l.sketch]?.params ?? {})) {
         const type = Array.isArray(d.options) ? "enum" : String(d.type ?? "float");

@@ -2,7 +2,7 @@
 // コード変更時は dispose() してから新しいコードで setup() する。新しいコードが失敗したら直前の正常なコードで描き続ける。
 
 import { advanceTo } from "./clock.js";
-import { errorText, log, post, work } from "./bridge.js";
+import { errorText, log, post, work as openWork } from "./bridge.js";
 import { rand, seed } from "./rand.js";
 import { createIsf, createRenderer, type Renderer } from "./renderers.js";
 import { loadAudio } from "./audio.js";
@@ -38,8 +38,13 @@ interface CcMapEntry { cc: number; channel?: number; min?: number; max?: number;
 interface LayerInfo {
   id: string;
   sketch: string;
-  kind: "ts" | "isf" | "missing";
+  /** comp はプリコンポーズ(別の作品を描いて1枚にする) */
+  kind: "ts" | "isf" | "comp" | "missing";
   url?: string;
+  /** comp: 参照している作品の名前 */
+  work?: string;
+  /** missing: 読めない理由(なければスケッチのファイルがない) */
+  error?: string;
   params: Record<string, any>;
   tracks?: Record<string, any>;
 }
@@ -76,6 +81,8 @@ interface Loaded {
   seqFrame: number;
   /** エフェクトチェーン(レイヤーの effects) */
   fx: LayerFx[];
+  /** プリコンポーズ: 参照している作品を描くエンジン */
+  nested?: Engine;
 }
 
 interface LayerFx {
@@ -101,8 +108,13 @@ interface SimState {
 const SAVE_EVERY_SEC = 2;
 const SAVE_BUDGET = 256 * 1024 * 1024;
 
+/** プリコンポーズの入れ子の深さの上限(循環は Rust コアが断るが、念のため) */
+const MAX_DEPTH = 16;
+
 export class Engine {
   project!: ProjectInfo;
+  /** 作品の中身(project.json とコード、入れ子の作品)のハッシュ。プリコンポーズとして置かれたときのキャッシュのキー */
+  contentKey = "";
   output: HTMLCanvasElement;
   comp: Compositor | null = null;
   /** 書き出しで出力の大きさを変えるとき(16:9 と 9:16 など)。project.json の width・height の代わりに使う */
@@ -133,7 +145,8 @@ export class Engine {
   /** ライブのCCの値("channel:cc" → 0〜1)。プレビューのときだけ入る */
   liveCc = new Map<string, number>();
 
-  constructor(host: HTMLElement) {
+  /** work: 描く作品(プリコンポーズの中では参照先)。depth: 入れ子の深さ(0が開いている作品) */
+  constructor(host: HTMLElement, readonly work: string = openWork, readonly depth = 0) {
     this.host = host;
     this.output = document.createElement("canvas");
     host.appendChild(this.output);
@@ -151,7 +164,7 @@ export class Engine {
 
   /** project.json と各スケッチを読み直す。変わったレイヤーだけ作り直す。 */
   async load(): Promise<boolean> {
-    const res = await (await fetch(`/api/project?work=${encodeURIComponent(work)}`)).json();
+    const res = await (await fetch(`/api/project?work=${encodeURIComponent(this.work)}`)).json();
     if (!res.ok) {
       log("error", `project.json を読めない: ${res.error}`);
       return false;
@@ -186,7 +199,7 @@ export class Engine {
     // イベント対応表・マーカー・BPM(作品時刻で引く関数)
     clearMidiCache();
     try {
-      this.events = await Events.load(work, p.eventMap);
+      this.events = await Events.load(this.work, p.eventMap);
     } catch (e) {
       log("error", `eventMap を読めない: ${errorText(e)}`);
     }
@@ -199,7 +212,7 @@ export class Engine {
       let track: MidiTrack | null = null;
       if (e.source) {
         try {
-          track = new MidiTrack(await fetchMidi(work, e.source.replace(/^\.\//, "")), 0);
+          track = new MidiTrack(await fetchMidi(this.work, e.source.replace(/^\.\//, "")), 0);
         } catch (err) {
           log("error", `ccMap の ${key}: ${errorText(err)}`);
         }
@@ -213,7 +226,7 @@ export class Engine {
     for (const info of infos) {
       const cur = this.layers.get(info.id);
       if (info.kind === "missing") {
-        log("error", `レイヤー ${info.id}: ${info.sketch} に sketch.ts も shader.fs もない`);
+        log("error", `${this.tag}${info.error ?? `レイヤー ${info.id}: ${info.sketch} に sketch.ts も shader.fs もない`}`);
         ok = false;
         continue;
       }
@@ -226,6 +239,7 @@ export class Engine {
         cur.tracksHash = hashText(JSON.stringify(info.tracks ?? null));
         cur.paramsHash = hashText(JSON.stringify(info.params ?? null));
         cur.info = info;
+        if (cur.nested) ok = (await cur.nested.load()) && ok;
         await this.loadEffects(cur, info.id);
         continue;
       }
@@ -234,7 +248,38 @@ export class Engine {
       if (loaded) await this.loadEffects(loaded, info.id);
     }
     this.lastFrame = -1;
+    this.contentKey = hashText(JSON.stringify([p, infos.map((i) => i.url ?? i.error ?? ""), this.order.map((id) => this.layers.get(id)?.nested?.contentKey ?? "")]));
     return ok;
+  }
+
+  /** 入れ子のエンジンのログの頭に付ける作品名 */
+  private get tag() {
+    return this.depth > 0 ? `[作品 ${this.work}] ` : "";
+  }
+
+  /** 鳴らす音があるか(自分の音声トラックか、速さ1のプリコンポーズの先。Rust コアのミックスと同じ決まり) */
+  hasAudio(): boolean {
+    if ((this.project?.audio ?? []).length > 0) return true;
+    return [...this.layers.values()].some((l) => l.nested && (Number(l.settings.speed ?? 1) || 1) === 1 && l.nested.hasAudio());
+  }
+
+  /** プリコンポーズとして、この作品の時刻 t 秒を出力 canvas に描く(尺の外は透明) */
+  async renderAt(t: number) {
+    const f = Math.floor(t * this.fps + 1e-9);
+    if (f < 0 || f >= this.project.duration) {
+      this.comp!.begin();
+      this.comp!.finish();
+      this.lastFrame = -1;
+      return;
+    }
+    await this.render(f);
+  }
+
+  /** レイヤーと合成器を片付ける(プリコンポーズのレイヤーを外したとき) */
+  dispose() {
+    for (const id of [...this.layers.keys()]) this.drop(id);
+    this.comp?.dispose();
+    this.comp = null;
   }
 
   /** レイヤーの effects を用意する(シェーダーは作品の中のフォルダ。読めないものは飛ばしてログに出す) */
@@ -246,7 +291,7 @@ export class Engine {
       if (!e?.shader) continue;
       try {
         if (!this.fx) throw new Error("合成器がまだない");
-        const { prog, types, defaults } = await this.fx.program(`/work/${encodeURIComponent(work)}/isf/${e.shader}?v=${ver}`);
+        const { prog, types, defaults } = await this.fx.program(`/work/${encodeURIComponent(this.work)}/isf/${e.shader}?v=${ver}`);
         out.push({ shader: e.shader, prog, types, entries: { ...defaults, ...(e.params ?? {}) }, enabled: e.enabled !== false });
       } catch (err) {
         const k = `fx:${id}:${i}:${ver}`;
@@ -402,7 +447,17 @@ export class Engine {
     try {
       let def: any;
       let renderer: Renderer;
-      if (info.kind === "isf") {
+      let nested: Engine | undefined;
+      if (info.kind === "comp") {
+        // 参照先の作品を別のエンジン(別の合成器)で描き、その出力 canvas をレイヤーの絵にする。
+        // 中の作品はどの順で描いても同じ絵になるので、外からは pure として扱う
+        if (this.depth + 1 > MAX_DEPTH) throw new Error(`プリコンポーズの入れ子が深すぎる(${MAX_DEPTH}段まで)`);
+        const n = new Engine(document.createElement("div"), info.work!, this.depth + 1);
+        if (!(await n.load()) && !n.comp) throw new Error(`作品 ${info.work} を読めない`);
+        nested = n;
+        def = { mode: "pure", draw: ({ t }: any) => n.renderAt(t) };
+        renderer = { kind: "comp", get canvas() { return n.output; }, g: null, async frame(draw) { await draw(); }, dispose() { n.dispose(); } };
+      } else if (info.kind === "isf") {
         const r = await fetch(info.url!);
         const body = await r.json();
         if (!r.ok || !body.ok) throw diagError(body);
@@ -427,7 +482,7 @@ export class Engine {
       const { entries: params, types } = resolveParams(def, info.params);
       let state: unknown;
       try {
-        state = def.setup ? await def.setup({ width: w, height: h, p: evalParams(params, types, 0), assets: assetsApi(this.project, clock), g: renderer.g, canvas: renderer.canvas }) : undefined;
+        state = def.setup ? await def.setup({ width: w, height: h, p: evalParams(params, types, 0), assets: assetsApi(this.work, this.project, clock), g: renderer.g, canvas: renderer.canvas }) : undefined;
       } catch (e) {
         if (!prev || prev.renderer !== renderer) renderer.dispose();
         throw e;
@@ -454,18 +509,18 @@ export class Engine {
       }
       this.layers.set(info.id, {
         url: info.url!, def, renderer, state, params, types, tracks: this.bindTracks(makeTracks(def.tracks, info.tracks, this.fps), clock, flags), failedAt: -1, clock, settings, resolution: res,
-        gen: ++this.gen, flags, tracksHash: hashText(JSON.stringify(info.tracks ?? null)), info, paramsHash: hashText(JSON.stringify(info.params ?? null)), sim, seqFrame: -1, fx: prev?.fx ?? [],
+        gen: ++this.gen, flags, tracksHash: hashText(JSON.stringify(info.tracks ?? null)), info, paramsHash: hashText(JSON.stringify(info.params ?? null)), sim, seqFrame: -1, fx: prev?.fx ?? [], nested,
       });
       this.cache?.dropLayer(info.id);
       this.inputSources.delete(info.id);
-      post(`/declare?work=${encodeURIComponent(work)}&sketch=${encodeURIComponent(info.sketch)}`, JSON.stringify({
+      if (info.kind !== "comp") post(`/declare?work=${encodeURIComponent(this.work)}&sketch=${encodeURIComponent(info.sketch)}`, JSON.stringify({
         mode: def.mode ?? "sequential", renderer: def.renderer ?? (info.kind === "isf" ? "shader" : "canvas2d"), params: declaredParams(def), tracks: def.tracks ?? null,
       })).catch(() => {});
-      if (!fresh) log("info", `${info.sketch} を読み込んだ`);
+      if (!fresh) log("info", `${this.tag}${nameOf(info)} を読み込んだ`);
       return true;
     } catch (e) {
       const detail = e instanceof DiagnosticError ? e.message : errorText(e);
-      log("error", `${info.sketch} を読み込めない。直前の正常なコードで描き続ける。\n${detail}`, { sketch: info.sketch });
+      log("error", `${this.tag}${nameOf(info)} を読み込めない。直前の正常なコードで描き続ける。\n${detail}`, { sketch: info.sketch, work: this.work });
       return false;
     }
   }
@@ -562,6 +617,8 @@ export class Engine {
         if (fxValues.length) key += `|fx:${l.fx.filter((e) => e.enabled).map((e) => e.shader).join(",")}:${JSON.stringify(fxValues)}`;
         // stateful は、それまでの入力全体(params とクリップ)でも結果が変わる
         if (mode === "stateful") key += `|${l.paramsHash}|${l.tracksHash}`;
+        // プリコンポーズは参照先の中身が変わったら別の絵
+        if (l.nested) key += `|comp:${l.nested.contentKey}`;
         const tex = this.cache!.get(key);
         if (tex) {
           textures.set(id, tex);
@@ -640,7 +697,9 @@ export class Engine {
     const matteSources = new Set(this.order.map((id) => this.layers.get(id)?.settings.matte?.layer).filter(Boolean) as string[]);
     const place = (id: string) => {
       const l = this.layers.get(id)!;
-      return { source: textures.get(id) ?? drawn.get(id)!, ...placement(l.settings, l.clock.layerFrame(sub), width, height) };
+      // プリコンポーズは参照先の作品の大きさで置く(ほかは出力と同じ大きさ)
+      const lw = l.nested?.project.width ?? width, lh = l.nested?.project.height ?? height;
+      return { source: textures.get(id) ?? drawn.get(id)!, ...placement(l.settings, l.clock.layerFrame(sub), width, height, lw, lh) };
     };
     const has = (id: string) => textures.has(id) || drawn.has(id);
     for (const id of this.order) {
@@ -723,13 +782,18 @@ function evalParams(entries: Record<string, any>, types: Record<string, string>,
   return out;
 }
 
+/** ログに出すレイヤーの中身の名前 */
+function nameOf(info: LayerInfo): string {
+  return info.kind === "comp" ? `作品 ${info.work}` : info.sketch;
+}
+
 function resolutionOf(s: LayerSettings): number {
   const r = Number(s.resolution ?? 1);
   return Number.isFinite(r) ? Math.max(0.1, Math.min(1, r)) : 1;
 }
 
 /** setupに渡す assets。音声とMIDIはレイヤー時刻で引けるように包む */
-function assetsApi(project: ProjectInfo, clock: LayerClock) {
+function assetsApi(work: string, project: ProjectInfo, clock: LayerClock) {
   const url = (rel: string) => `/work/${encodeURIComponent(work)}/files/assets/${rel}`;
   return {
     url,

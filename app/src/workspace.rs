@@ -95,6 +95,8 @@ pub struct Project {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Layer {
     pub id: String,
+    /// スケッチのフォルダ(プリコンポーズのレイヤーでは空で、代わりに comp を持つ)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sketch: String,
     #[serde(default)]
     pub params: serde_json::Map<String, Value>,
@@ -246,6 +248,46 @@ pub fn add_sketch(ws: &Path, work_dir: &Path, template: &str, name: &str) -> Res
 pub fn loop_range(p: &Project) -> Option<(u64, u64)> {
     let l = p.rest.get("loop")?;
     Some((l["start"].as_u64()?, l["end"].as_u64()?))
+}
+
+/// プリコンポーズの参照("../<作品名>")から作品名を取り出す。works/ の中の兄弟の作品だけを指せる
+pub fn comp_name(r: &str) -> Option<String> {
+    let name = r.strip_prefix("../")?.trim_end_matches('/');
+    (!name.is_empty() && !name.contains(['/', '\\']) && name != ".." && name != ".").then(|| name.to_string())
+}
+
+impl Layer {
+    /// プリコンポーズのレイヤーなら、参照している作品名(参照の書き方が正しくなければ Err)
+    pub fn comp(&self) -> Option<Result<String, String>> {
+        let r = self.rest.get("comp")?;
+        Some(r.as_str().and_then(comp_name).ok_or(format!("レイヤー {}: comp は \"../<作品名>\" の形で書く", self.id)))
+    }
+}
+
+/// 作品が(入れ子も含めて)参照している作品の一覧。循環していたら、その道筋を Err で返す
+pub fn comp_closure(ws: &Path, work: &str) -> Result<Vec<String>, String> {
+    fn walk(ws: &Path, work: &str, path: &mut Vec<String>, out: &mut Vec<String>) -> Result<(), String> {
+        if path.iter().any(|w| w == work) {
+            return Err(format!("プリコンポーズが循環している: {} → {work}", path.join(" → ")));
+        }
+        let Some(dir) = work_dir(ws, work) else { return Err(format!("プリコンポーズの作品 {work} がない")) };
+        let p = read_project(&dir)?;
+        path.push(work.to_string());
+        for l in &p.layers {
+            if let Some(r) = l.comp() {
+                let name = r?;
+                if !out.contains(&name) {
+                    out.push(name.clone());
+                }
+                walk(ws, &name, path, out)?;
+            }
+        }
+        path.pop();
+        Ok(())
+    }
+    let mut out = vec![];
+    walk(ws, work, &mut vec![], &mut out)?;
+    Ok(out)
 }
 
 pub fn code_version(work_dir: &Path) -> String {

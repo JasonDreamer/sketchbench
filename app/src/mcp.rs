@@ -153,6 +153,13 @@ pub struct AddSketchArg {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct AddPrecompArg {
+    pub work: String,
+    /// 中に置く作品(works/ の中の別の作品の名前)
+    pub source: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct RenderFramesArg {
     pub work: String,
     /// 描くフレーム番号(times と どちらか)
@@ -481,6 +488,14 @@ impl Tools {
         }
     }
 
+    #[tool(description = "別の作品を1枚のレイヤーとして重ねる(プリコンポーズ)。レイヤーは { comp: \"../<作品名>\" } になり、参照先の大きさで描いて中央に置く。区間は参照先の尺。変形・不透明度・エフェクト・マットは普通のレイヤーと同じ。参照先の音声もミックスに入る(speed が 1 のときだけ)")]
+    async fn add_precomp(&self, Parameters(a): Parameters<AddPrecompArg>) -> Result<CallToolResult, ErrorData> {
+        match self.apply(&a.work, edit::Op::AddLayer { sketch: String::new(), comp: Some(a.source.clone()) }) {
+            Ok(r) => ok_json(json!({ "layer": r["layer"], "comp": format!("../{}", a.source) })),
+            Err(e) => fail(e),
+        }
+    }
+
     #[tool(description = "テンプレートのスケッチを作品に足し、レイヤーを1つ追加する")]
     async fn add_sketch(&self, Parameters(a): Parameters<AddSketchArg>) -> Result<CallToolResult, ErrorData> {
         let dir = match self.dir(&a.work) {
@@ -488,7 +503,7 @@ impl Tools {
             Err(e) => return fail(e),
         };
         match crate::workspace::add_sketch(&self.core.ws, &dir, &a.template, &a.name) {
-            Ok(sketch) => match self.apply(&a.work, edit::Op::AddLayer { sketch: sketch.clone() }) {
+            Ok(sketch) => match self.apply(&a.work, edit::Op::AddLayer { sketch: sketch.clone(), comp: None }) {
                 Ok(r) => ok_json(json!({ "sketch": sketch, "layer": r["layer"] })),
                 Err(e) => fail(e),
             },
