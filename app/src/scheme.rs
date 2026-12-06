@@ -65,6 +65,9 @@ fn ctype_of(p: &Path) -> &'static str {
         "svg" => "image/svg+xml",
         "wav" => "audio/wav",
         "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
         "ttf" => "font/ttf",
         "otf" => "font/otf",
         "woff2" => "font/woff2",
@@ -205,6 +208,38 @@ fn file(p: &Path) -> Response<Vec<u8>> {
     }
 }
 
+/// 範囲指定(Range: bytes=a-b)に応えるファイルの配信。動画は Mediabunny が必要な所だけを読む
+fn file_ranged(p: &Path, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let range = req.headers().get("range").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")).map(|v| v.to_string());
+    let Some(range) = range else { return file(p) };
+    let Ok(mut f) = std::fs::File::open(p) else { return err(404, format!("{} がない", p.display())) };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let (a, b) = match range.split_once('-') {
+        Some(("", n)) => (len.saturating_sub(n.parse().unwrap_or(0)), len.saturating_sub(1)),
+        Some((a, "")) => (a.parse().unwrap_or(0), len.saturating_sub(1)),
+        Some((a, b)) => (a.parse().unwrap_or(0), b.parse::<u64>().unwrap_or(0).min(len.saturating_sub(1))),
+        None => return file(p),
+    };
+    if len == 0 || a > b || a >= len {
+        return Response::builder().status(416).header("Content-Range", format!("bytes */{len}")).header("Access-Control-Allow-Origin", "*").body(vec![]).unwrap();
+    }
+    let mut buf = vec![0u8; (b - a + 1) as usize];
+    if f.seek(SeekFrom::Start(a)).and_then(|_| f.read_exact(&mut buf)).is_err() {
+        return err(500, "読めない");
+    }
+    Response::builder()
+        .status(206)
+        .header("Content-Type", ctype_of(p))
+        .header("Content-Range", format!("bytes {a}-{b}/{len}"))
+        .header("Accept-Ranges", "bytes")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges")
+        .header("Cache-Control", "no-store")
+        .body(buf)
+        .unwrap()
+}
+
 fn api_project(c: &Arc<Core>, work: &str) -> Response<Vec<u8>> {
     let Some(dir) = workspace::work_dir(&c.ws, work) else { return err(404, "作品がない") };
     let p = match workspace::read_project(&dir) {
@@ -289,8 +324,13 @@ fn work_file(c: &Arc<Core>, p: &str, req: &Request<Vec<u8>>) -> Response<Vec<u8>
                 Err(e) => err(422, e),
             }
         }
+        // /work/<作品>/video/<作品内の相対パス> : 動画素材の情報(WebCodecs で読めなければプロキシを作ってその場所を返す)
+        "video" => match crate::video::prepare(&dir, rel) {
+            Ok(v) => json_resp(v),
+            Err(e) => err(422, e),
+        },
         "files" => match safe_join(&dir, rel) {
-            Some(f) => file(&f),
+            Some(f) => file_ranged(&f, req),
             None => err(403, ""),
         },
         _ => err(404, ""),
@@ -303,7 +343,7 @@ fn export_route(c: &Arc<Core>, p: &str, req: &Request<Vec<u8>>) -> Response<Vec<
         "/export/ready" => {
             let fmt = c.jobs.lock().unwrap().get(&id).map(|j| j.format.clone());
             match fmt.as_deref() {
-                Some("png") => export::post_buffer(c, &id),
+                Some("png") | Some("prores") => export::post_buffer(c, &id),
                 Some(_) => Ok(()),
                 None => Err("no job".into()),
             }

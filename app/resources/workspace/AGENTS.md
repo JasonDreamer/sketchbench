@@ -181,6 +181,20 @@ params の値と、クリップのフィールドの値は、そのままの値�
 
 音声・MIDI・`events`・`section`・`beats`・`tracks` の関数には、スケッチが受け取った `t`(レイヤー時刻)をそのまま渡せます。アプリが作品時刻に直して引きます。`markers` と、`song.beats` などの時刻の配列は作品時刻の秒です。
 
+### 動画素材
+
+`assets.video("clip.mp4")` で読み、`await clip.frameAt(t)` で t 秒のフレームを取って `g.drawImage` に渡します。フレームは番号で決まるので、シークしても書き出しても同じ絵になります。ProRes・DNxHR などの中間コーデックや可変フレームレートの素材は、アプリが最初に読み込むとき固定フレームレートのプロキシ(.cache/proxies/)を作ります(アルファは残る。初回は時間がかかります)。`templates/video-basic` が動画を画面に合わせて置く例です。
+
+```ts
+async setup({ assets }) {
+  return { clip: await assets.video("clip.mov") };
+},
+async draw({ g, t, width, height }, { clip }) {
+  const frame = await clip.frameAt(t);   // 動画の先頭からの秒。ずらすならレイヤーの offset か t を引く
+  if (frame) g.drawImage(frame, 0, 0, width, height);
+},
+```
+
 ### 文字(縦書き・ルビ・モーラ・グリフ)
 
 `import { text } from "@sketchbench/runtime"` の関数で、Canvas2Dにない縦書きとルビを組みます。位置を計算する関数と描く関数が分かれているので、1文字ずつ動かす演出にも使えます(p5 では `g.drawingContext` を渡します)。
@@ -254,6 +268,7 @@ export default defineSketch({
 | --- | --- |
 | `templates/p5-basic` | p5で円を回す |
 | `templates/canvas2d-basic` | Canvas2Dで線を流す |
+| `templates/video-basic` | 動画素材を画面に合わせて置く |
 | `templates/shader-basic` | ISFで同心円を描く |
 
 新しい作品は、テンプレートのフォルダを `works/<作品名>/` に複製して作ります(アプリの「新規」でも同じことができます)。
@@ -273,7 +288,7 @@ Sketchbench のMCPサーバー(`sketchbench`)につながっていれば、人�
 | `render_frames` / `render_contact_sheet` | 描いた画像を返す(長辺1024pxのJPEG) |
 | `get_diagnostics` / `inspect_asset` | 診断、素材の中身(音声のBPM・ビート、MIDIのノートなど) |
 | `set_params` / `set_keyframes` / `update_layer` / `set_layers` / `set_event_map` / `get_tracks` / `set_clips` | project.json を変える(直接書かずにこれを使う)。`set_keyframes` は params・クリップのフィールド・合成の値(`property`)のキーを丸ごと置き換え、`update_layer` はレイヤー1つの設定を部分的に変える |
-| `export` | MP4(音声付き)か連番PNGで書き出し、終わるまで待つ。大きさ(`width`・`height`)、連番PNGの `depth`(8・16)と `alpha`(straight・premultiplied・none)、`motionBlur`(`{ samples, shutter }`、pure のスケッチだけ)、MP4の `loudness`(`{ lufs: -14 }` など。トゥルーピークは -1 dBTP に抑える)、ファイル名に付ける `name` を指定できる |
+| `export` | MP4(音声付き)、連番PNG、ProRes 4444(`format: "prores"`。アルファ付きの MOV、音声は PCM。AE などでの重ね合わせ用)で書き出し、終わるまで待つ。大きさ(`width`・`height`)、連番PNGの `depth`(8・16)と `alpha`(straight・premultiplied・none)、`motionBlur`(`{ samples, shutter }`、pure のスケッチだけ)、MP4の `loudness`(`{ lufs: -14 }` など。トゥルーピークは -1 dBTP に抑える)、ファイル名に付ける `name` を指定できる |
 | `queue_add` / `queue_list` / `queue_cancel` | レンダーキュー。`export` と同じ仕様を配列で積み、登録順に1つずつ書き出す(16:9 と 9:16 などをまとめて)。積んだらすぐ返るので、`queue_list` で状態を見る |
 | `list_history` / `restore_history` | 履歴(git)の一覧と巻き戻し(その作品だけ) |
 | `set_project` / `set_timing` / `set_audio` | 作品の大きさ・fps・尺、BPMと拍0とマーカー(区間)、音声トラック(作品の assets/ に置いたファイル) |

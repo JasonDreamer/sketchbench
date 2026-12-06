@@ -21,7 +21,7 @@ use crate::{workspace, wv2};
 #[serde(rename_all = "camelCase")]
 pub struct ExportOptions {
     pub work: String,
-    /// "mp4" | "png"
+    /// "mp4" | "png" | "prores"(ProRes 4444、アルファ付きの MOV。ffmpeg を使う)
     pub format: String,
     pub from: Option<u64>,
     pub to: Option<u64>,
@@ -121,6 +121,9 @@ pub struct Job {
     pub started: Instant,
     /// frames・sheet で受け取った画像
     pub images: Vec<(i64, Vec<u8>)>,
+    /// prores: 起動した ffmpeg と、渡した音声の一時ファイル
+    pub encoder: Option<crate::ffmpeg::Encoder>,
+    pub audio_tmp: Option<PathBuf>,
     /// 終わったら結果を渡す相手(MCPのツールが待つ)
     pub waiters: Vec<tokio::sync::oneshot::Sender<Outcome>>,
 }
@@ -177,26 +180,26 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
     if depth != 8 && depth != 16 {
         return Err("depth は 8 か 16".into());
     }
-    if depth == 16 && opt.format != "png" {
-        return Err("16bit は連番PNGだけ".into());
+    if depth == 16 && opt.format != "png" && opt.format != "prores" {
+        return Err("16bit は連番PNGと ProRes だけ".into());
     }
     let alpha = opt.alpha.clone().unwrap_or_else(|| "straight".into());
     if !["straight", "premultiplied", "none"].contains(&alpha.as_str()) {
         return Err("alpha は straight・premultiplied・none のどれか".into());
     }
-    if alpha != "straight" && opt.format != "png" {
-        return Err("alpha を選べるのは連番PNGだけ(MP4はアルファを持たない)".into());
+    if alpha != "straight" && opt.format != "png" && !(opt.format == "prores" && alpha == "none") {
+        return Err("alpha を選べるのは連番PNG(ProRes はストレートかなし。MP4はアルファを持たない)".into());
     }
     if let Some(m) = opt.motion_blur {
         if !(1..=64).contains(&m.samples) || !(m.shutter > 0.0 && m.shutter <= 1.0) {
             return Err("motionBlur は samples 1〜64、shutter 0より大きく1以下".into());
         }
     }
-    if opt.loudness.is_some() && opt.format != "mp4" {
-        return Err("loudness はMP4だけ(音声を持つ形式)".into());
+    if opt.loudness.is_some() && opt.format != "mp4" && opt.format != "prores" {
+        return Err("loudness はMP4と ProRes だけ(音声を持つ形式)".into());
     }
     // 同じ秒に同じ作品を書き出すと名前がぶつかるので、あれば番号を付ける(上書きしない)
-    let taken = |b: &str| ["", ".mp4", ".part", ".mp4.part"].iter().any(|ext| renders.join(format!("{b}{ext}")).exists());
+    let taken = |b: &str| ["", ".mp4", ".part", ".mp4.part", ".mov", ".mov.part"].iter().any(|ext| renders.join(format!("{b}{ext}")).exists());
     if taken(&base) {
         let mut n = 2;
         while taken(&format!("{base}-{n}")) {
@@ -211,6 +214,7 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
             let f = File::create(&part).map_err(|e| e.to_string())?;
             (out, part, Some(f))
         }
+        "prores" => (renders.join(format!("{base}.mov")), renders.join(format!("{base}.mov.part")), None),
         "png" => {
             let out = renders.join(&base);
             let part = renders.join(format!("{base}.part"));
@@ -245,9 +249,38 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
     let label = format!("export-{id}");
     core.last_render.lock().unwrap().insert(opt.work.clone(), label.clone());
     let order = opt.order.clone().unwrap_or_else(|| "forward".into());
-    if opt.format == "mp4" && order != "forward" {
-        return Err("MP4は順方向でしか書き出せない".into());
+    if (opt.format == "mp4" || opt.format == "prores") && order != "forward" {
+        return Err("MP4と ProRes は順方向でしか書き出せない".into());
     }
+    // ProRes: 音声をミックスして一時ファイルにし(MP4はページが取りに来るが、ProRes は ffmpeg に直接渡す)、ffmpeg を起動する
+    let mut loudness = None;
+    let (encoder, audio_tmp) = if opt.format == "prores" {
+        let audio_tmp = if p.audio.is_empty() {
+            None
+        } else {
+            let mut pcm = crate::audio::mixdown(&dir, &p, 48000, from, to)?;
+            if let Some(t) = opt.loudness {
+                let r = crate::audio::normalize_loudness(&mut pcm, 48000, t.lufs, t.true_peak)?;
+                core.log("export", "info", format!("音量: {:.1} LUFS / {:.1} dBTP → {:.1} LUFS / {:.1} dBTP(ゲイン {:+.1} dB)", r.before.lufs, r.before.true_peak_db, r.after.lufs, r.after.true_peak_db, r.gain_db), json!({ "id": id }));
+                loudness = Some(r);
+            }
+            let f = renders.join(format!("{base}.audio.part"));
+            std::fs::write(&f, pcm.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).map_err(|e| e.to_string())?;
+            Some(f)
+        };
+        let spec = crate::ffmpeg::ProresSpec { out: &part, width, height, fps: p.fps, depth, audio: audio_tmp.as_deref() };
+        match crate::ffmpeg::Encoder::prores(&spec) {
+            Ok(e) => (Some(e), audio_tmp),
+            Err(e) => {
+                if let Some(f) = &audio_tmp {
+                    let _ = std::fs::remove_file(f);
+                }
+                return Err(e);
+            }
+        }
+    } else {
+        (None, None)
+    };
     let mut extra = format!("&job={id}&format={}&from={from}&to={to}&order={order}&w={width}&h={height}&depth={depth}&alpha={alpha}{extra_q}", opt.format);
     if let Some(m) = opt.motion_blur.filter(|m| m.samples > 1) {
         extra.push_str(&format!("&mbs={}&mbsh={}", m.samples, m.shutter));
@@ -267,12 +300,14 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
             depth,
             total: to - from,
             loudness_target: opt.loudness,
-            loudness: None,
+            loudness,
             shared: None,
             pending: Arc::new(AtomicUsize::new(0)),
             started: Instant::now(),
             images: vec![],
             waiters: vec![],
+            encoder,
+            audio_tmp,
         },
     );
     // visible(false) のウィンドウはページからは表示中に見え、間引かれない(フェーズ0)。
@@ -324,6 +359,16 @@ pub fn write(core: &Arc<Core>, id: &str, pos: u64, data: &[u8]) -> Result<(), St
 /// 共有メモリのフレームを写してからPNGへの変換を別スレッドで行う。写し終えた時点で応答するので、
 /// ページはすぐ次のフレームを書ける。
 pub fn frame(core: &Arc<Core>, id: &str, index: u64) -> Result<(), String> {
+    // ProRes: 順番どおりに届くので、そのまま ffmpeg へ流す(16bit はページがリトルエンディアンで書き、ffmpeg も rgba64le で受ける)
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        let j = jobs.get_mut(id).ok_or("no job")?;
+        if j.format == "prores" {
+            let (ptr, size) = j.shared.ok_or("no shared buffer")?;
+            let frame = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) };
+            return j.encoder.as_mut().ok_or("ffmpeg が動いていない")?.write(frame);
+        }
+    }
     let (ptr, size, w, h, depth, path, pending) = {
         let jobs = core.jobs.lock().unwrap();
         let j = jobs.get(id).ok_or("no job")?;
@@ -395,9 +440,23 @@ pub fn finish(core: &Arc<Core>, id: &str, ok: bool, message: &str) {
     if let Some(f) = j.file.take() {
         let _ = f.sync_all();
     }
+    // ProRes: 入力を閉じて ffmpeg が書き終えるのを待つ(失敗・中止なら止める)
+    let enc_result = match j.encoder.take() {
+        Some(e) if ok => e.finish(),
+        Some(e) => {
+            e.kill();
+            Ok(())
+        }
+        None => Ok(()),
+    };
+    if let Some(f) = j.audio_tmp.take() {
+        let _ = std::fs::remove_file(f);
+    }
     let in_memory = j.format == "frames" || j.format == "sheet";
     let result = if !ok {
         Err(message.to_string())
+    } else if let Err(e) = enc_result {
+        Err(e)
     } else if in_memory {
         Ok(())
     } else {
@@ -437,7 +496,7 @@ pub fn finish(core: &Arc<Core>, id: &str, ok: bool, message: &str) {
         }
         Err(e) => {
             // 失敗したら一時ファイルは残さない(連番は書けたところまで残す)
-            if j.format == "mp4" {
+            if j.format == "mp4" || j.format == "prores" {
                 let _ = std::fs::remove_file(&j.part);
             }
             core.log("export", "error", format!("書き出し失敗 {id}: {e}"), json!({ "id": id }));

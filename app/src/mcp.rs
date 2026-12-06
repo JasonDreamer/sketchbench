@@ -310,7 +310,7 @@ pub struct SetClipsArg {
 #[derive(Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSpec {
-    /// "mp4" か "png"(連番)
+    /// "mp4"・"png"(連番)・"prores"(ProRes 4444、アルファ付きの MOV。AE などでの重ね合わせ用)
     pub format: String,
     /// 範囲(フレーム)。省略すると全体
     pub from: Option<u64>,
@@ -695,8 +695,8 @@ impl Tools {
 
     #[tool(description = "書き出してファイルの場所を返す(mp4 は音声付き、png は連番)。書き出し前にgitへコミットする")]
     async fn export(&self, Parameters(a): Parameters<ExportArg>) -> Result<CallToolResult, ErrorData> {
-        if a.spec.format != "mp4" && a.spec.format != "png" {
-            return fail("format は mp4 か png");
+        if a.spec.format != "mp4" && a.spec.format != "png" && a.spec.format != "prores" {
+            return fail("format は mp4・png・prores");
         }
         crate::history::commit_work(&self.core, &a.work, "書き出し前の状態", "Sketchbench");
         let o = export::run(&self.core, a.spec.options(a.work)).await;

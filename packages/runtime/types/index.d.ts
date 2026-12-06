@@ -101,6 +101,21 @@ export interface Assets {
   font(family: string, path: string): Promise<FontFace>;
   /** フォントファイル(.ttf・.otf)の輪郭と点列を取る */
   glyphs(path: string): Promise<GlyphFont>;
+  /** 動画(.mp4・.webm・.mov など)。ProRes などはアプリが読める形のプロキシを作る(初回は時間がかかる) */
+  video(path: string): Promise<VideoClip>;
+}
+
+/** 動画素材。frameAt(t) は t 秒のフレーム番号で決まる1枚を返す(シークしても書き出しても同じ) */
+export interface VideoClip {
+  readonly width: number;
+  readonly height: number;
+  /** 動画のフレームレートと長さ(フレーム数・秒) */
+  readonly fps: number;
+  readonly frames: number;
+  readonly duration: number;
+  /** t 秒(動画の先頭からの時刻)のフレーム。範囲の外は端のフレーム。drawImage にそのまま渡せる(次に frameAt を呼ぶまで使える) */
+  frameAt(t: number): Promise<HTMLCanvasElement | OffscreenCanvas | null>;
+  indexAt(t: number): number;
 }
 
 /** 文字モジュールが置いた1文字(x, y は文字の中心) */

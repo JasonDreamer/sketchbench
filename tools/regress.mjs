@@ -51,6 +51,19 @@ writeWav(join(ws, "works/clips/assets/beat.wav"), 3.5, 48000, (t) => {
   return t >= 0.1 && k < 0.03 ? Math.sin(2 * Math.PI * 1000 * k) * Math.exp(-k * 120) * 0.8 : 0;
 });
 
+// video の素材も置かずにここで作る(ffmpeg の lavfi。H.264 と、アルファ付きの ProRes 4444)。ffmpeg がなければ video を外す
+const ffdir = join(repo, ".tools/ffmpeg");
+const ff = existsSync(ffdir) ? readdirSync(ffdir).sort().map((d) => join(ffdir, d, "bin/ffmpeg.exe")).filter((f) => existsSync(f)).pop() : null;
+if (ff) {
+  const va = join(ws, "works/video/assets");
+  mkdirSync(va, { recursive: true });
+  execFileSync(ff, ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-t", "3", "-c:v", "libopenh264", "-pix_fmt", "yuv420p", join(va, "clip.mp4")]);
+  execFileSync(ff, ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xff3060@0.5:s=160x90:r=30,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(hypot(X-80,Y-45),30+10*sin(N/5)),255,if(lt(X,40),128,0))'", "-t", "3", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", join(va, "alpha.mov")]);
+} else {
+  works.splice(works.indexOf("video"), 1);
+  console.log("ffmpeg がないので video を外す(tools/fetch-ffmpeg.sh)");
+}
+
 const started = Date.now();
 const client = await mcp();
 const list = await client.call("list_works", {});

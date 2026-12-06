@@ -7,3 +7,4 @@ phase0/gen/
 app/ui/dist/
 app/target/
 app/gen/
+.tools/

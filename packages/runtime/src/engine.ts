@@ -11,6 +11,7 @@ import { evaluate } from "./keyframes.js";
 import { Compositor, type AlphaMode } from "./compositor.js";
 import { FrameCache, hashText } from "./cache.js";
 import { loadGlyphFont } from "./text.js";
+import { loadVideo } from "./video.js";
 import { bindTime, LayerClock, placement, TIME_ARGS, type LayerSettings } from "./layer.js";
 import { beatsFn, clearMidiCache, Events, fetchMidi, loadMidi, makeMarkers, MidiTrack, sectionFn, type MarkerInfo } from "./midi.js";
 
@@ -682,6 +683,10 @@ function assetsApi(project: ProjectInfo, clock: LayerClock) {
     /** MIDIファイル。offset は秒(作品時刻でのファイルの先頭) */
     async midi(rel: string, opts: { offset?: number } = {}) {
       return bindTime(await loadMidi(work, rel, opts.offset ?? 0), TIME_ARGS.midi, clock.toWork);
+    },
+    /** 動画(WebCodecs で読めない形式は Rust コアがプロキシを作る)。frameAt(t) でフレームを取る */
+    async video(rel: string) {
+      return loadVideo(work, rel);
     },
     /** フォントファイルの輪郭と点列(文字モジュールの GlyphFont) */
     async glyphs(rel: string) {

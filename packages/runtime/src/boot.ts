@@ -201,7 +201,7 @@ async function exportJob() {
     }
 
     let sharedView: Uint8Array | null = null;
-    if (format === "png") {
+    if (format === "png" || format === "prores") {
       const got = new Promise<ArrayBuffer>((resolve) => {
         (window as any).chrome.webview.addEventListener("sharedbufferreceived", (e: any) => resolve(e.getBuffer()), { once: true });
       });

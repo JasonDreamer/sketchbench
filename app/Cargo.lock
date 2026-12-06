@@ -1331,6 +1331,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffmpeg-sidecar"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc609f6f6aa68a90ffa65dad68032af672072919b7ce7021fa249cdceae9fda6"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "field-offset"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4784,6 +4793,7 @@ dependencies = [
  "blake3",
  "cpal",
  "ebur128",
+ "ffmpeg-sidecar",
  "isf",
  "jsonschema",
  "midir",

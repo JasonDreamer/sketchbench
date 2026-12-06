@@ -10,6 +10,8 @@ mod core;
 mod diagnostics;
 mod edit;
 mod export;
+mod ffmpeg;
+mod video;
 mod history;
 mod mcp;
 mod midi;
