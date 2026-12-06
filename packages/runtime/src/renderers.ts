@@ -96,14 +96,14 @@ async function createP5(w: number, h: number, host: HTMLElement): Promise<Render
 
 export { isfInputs, hexToRgba, type IsfInput } from "./isf.js";
 
-export function createIsf(source: string, meta: any, w: number, h: number): Renderer & { persistent: boolean; setUniforms(v: Record<string, any>, time: number, delta: number, frame: number, inputs?: { layer(id: string): HTMLCanvasElement | null }): void } {
+export function createIsf(source: string, meta: any, w: number, h: number): Renderer & { persistent: boolean; prog: IsfProgram; setUniforms(v: Record<string, any>, time: number, delta: number, frame: number, inputs?: { layer(id: string): HTMLCanvasElement | null }): void } {
   const canvas = makeCanvas(w, h);
   const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true, premultipliedAlpha: false })!;
   const prog = new IsfProgram(gl, source, meta);
   let state = { values: {} as Record<string, any>, time: 0, delta: 0, frame: 0, images: {} as Record<string, HTMLCanvasElement | null> };
   const imageNames = prog.inputs.filter((i) => i.type === "image").map((i) => i.name);
   return {
-    kind: "shader", canvas, g: gl, persistent: prog.persistent,
+    kind: "shader", canvas, g: gl, persistent: prog.persistent, prog,
     setUniforms(values, time, delta, frame, inputs) {
       const images: Record<string, HTMLCanvasElement | null> = {};
       for (const n of imageNames) images[n] = inputs?.layer(n) ?? null;

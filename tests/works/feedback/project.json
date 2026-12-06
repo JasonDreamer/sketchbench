@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "width": 480,
+  "height": 270,
+  "fps": [30, 1],
+  "duration": 90,
+  "seed": 1,
+  "layers": [
+    {
+      "id": "ripple",
+      "sketch": "sketches/ripple",
+      "start": 5,
+      "speed": 0.75,
+      "params": {}
+    },
+    {
+      "id": "dots",
+      "sketch": "sketches/dot",
+      "params": {},
+      "effects": [
+        { "shader": "effects/trails", "params": { "decay": 0.9, "zoom": 1.01, "rotate": { "value": 0, "keys": [{ "frame": 0, "value": 0 }, { "frame": 60, "value": 2 }] } } }
+      ]
+    }
+  ]
+}

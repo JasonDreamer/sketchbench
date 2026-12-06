@@ -50,9 +50,13 @@ export class FxRunner {
     this.outFb = gl.createFramebuffer()!;
   }
 
-  /** エフェクトのシェーダーを読んで用意する(同じ URL は使い回す) */
-  async program(url: string): Promise<{ prog: IsfProgram; types: Record<string, string>; defaults: Record<string, any> }> {
-    let prog = this.programs.get(url);
+  /**
+   * エフェクトのシェーダーを読んで用意する。owner(レイヤーとチェーンの何番目か)ごとに別に持つ
+   * (PERSISTENT のバッファは前のフレームの結果を持つので、同じシェーダーでもレイヤーごとに分ける)
+   */
+  async program(url: string, owner: string): Promise<{ prog: IsfProgram; types: Record<string, string>; defaults: Record<string, any> }> {
+    const key = `${owner}|${url}`;
+    let prog = this.programs.get(key);
     if (!prog) {
       const r = await fetch(url);
       const body = await r.json();
@@ -60,7 +64,7 @@ export class FxRunner {
       prog = new IsfProgram(this.gl, body.source, body.meta);
       if (!prog.inputs.some((i) => i.type === "image" && i.name === "inputImage")) throw new Error(`${url}: エフェクトには image 型の inputImage が要る`);
       (prog as any).meta = body.meta;
-      this.programs.set(url, prog);
+      this.programs.set(key, prog);
     }
     const types: Record<string, string> = {};
     const defaults: Record<string, any> = {};

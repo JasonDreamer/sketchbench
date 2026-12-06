@@ -13,7 +13,7 @@ import { FrameCache, hashText } from "./cache.js";
 import { loadGlyphFont } from "./text.js";
 import { loadVideo } from "./video.js";
 import { FxRunner } from "./effects.js";
-import type { IsfProgram } from "./isf.js";
+import type { IsfProgram, PersistentSnap } from "./isf.js";
 import { bindTime, LayerClock, placement, TIME_ARGS, type LayerSettings } from "./layer.js";
 import { beatsFn, clearMidiCache, Events, fetchMidi, loadMidi, makeMarkers, MidiTrack, sectionFn, type MarkerInfo } from "./midi.js";
 
@@ -83,6 +83,22 @@ interface Loaded {
   fx: LayerFx[];
   /** プリコンポーズ: 参照している作品を描くエンジン */
   nested?: Engine;
+  /** フィードバック(PERSISTENT のバッファ)の保存点。使わないレイヤーは null */
+  fb: FbState | null;
+  /** sequential のレイヤーで、PERSISTENT のエフェクトをかけた最後の結果(同じフレームを描き直すときに使う) */
+  fbLast: WebGLTexture | null;
+}
+
+/**
+ * フィードバックの保存点。frame は「作品のフレーム frame まで処理し終えた」状態で、saves はその時点の
+ * PERSISTENT のバッファの中身(progs の順)。stateful の保存点と同じく、入力が変わったら捨てる
+ */
+interface FbState {
+  key: string;
+  frame: number;
+  saves: Map<number, PersistentSnap[]>;
+  bytes: number;
+  interval: number;
 }
 
 interface LayerFx {
@@ -291,7 +307,7 @@ export class Engine {
       if (!e?.shader) continue;
       try {
         if (!this.fx) throw new Error("合成器がまだない");
-        const { prog, types, defaults } = await this.fx.program(`/work/${encodeURIComponent(this.work)}/isf/${e.shader}?v=${ver}`);
+        const { prog, types, defaults } = await this.fx.program(`/work/${encodeURIComponent(this.work)}/isf/${e.shader}?v=${ver}`, `${id}#${i}`);
         out.push({ shader: e.shader, prog, types, entries: { ...defaults, ...(e.params ?? {}) }, enabled: e.enabled !== false });
       } catch (err) {
         const k = `fx:${id}:${i}:${ver}`;
@@ -335,7 +351,97 @@ export class Engine {
     const m = l.def.mode ?? "sequential";
     // 状態を複製できない stateful は、逐次と同じく先頭から描き直す
     if (m === "stateful" && !l.sim) return "sequential";
+    // 前のフレームの結果を使うシェーダー(フィードバック)があれば、保存点から進める stateful として扱う
+    if (m === "pure" && this.fbProgs(l).length) return "stateful";
     return m;
+  }
+
+  /** 前のフレームの結果を持つシェーダー(PERSISTENT のバッファ): ISF のレイヤー自身と、かけているエフェクト */
+  private fbProgs(l: Loaded): IsfProgram[] {
+    const out: IsfProgram[] = [];
+    if (l.def.feedbackProg) out.push(l.def.feedbackProg);
+    for (const e of l.fx) if (e.enabled && e.prog.persistent) out.push(e.prog);
+    return out;
+  }
+
+  /** フィードバックの結果を変える入力全体(変わったら保存点を捨てる) */
+  private fbKey(l: Loaded): string {
+    return hashText(JSON.stringify([l.gen, l.paramsHash, l.tracksHash, this.globalKey, l.fx.map((e) => [e.shader, e.enabled, e.entries]), [l.clock.start, l.clock.offset, l.clock.speed]]));
+  }
+
+  /**
+   * フィードバック: バッファを作品のフレーム W の直前(W-1 を処理し終えた状態)にする。
+   * 直前の保存点か今の状態の近いほうから、途中のフレームを描いて(合成はしない)進める
+   */
+  private async advanceFb(l: Loaded, id: string, W: number, progs: IsfProgram[]) {
+    const key = this.fbKey(l);
+    const start = l.clock.start;
+    if (!l.fb || l.fb.key !== key) {
+      l.fb = { key, frame: Infinity, saves: new Map([[start - 1, progs.map(() => [])]]), bytes: 0, interval: Math.max(1, Math.round(SAVE_EVERY_SEC * this.fps)) };
+    }
+    const fb = l.fb;
+    const target = W - 1;
+    if (fb.frame === target) return;
+    let best = start - 1;
+    for (const f of fb.saves.keys()) if (f <= target && f > best) best = f;
+    if (fb.frame > target || best > fb.frame) {
+      const snap = fb.saves.get(best)!;
+      progs.forEach((p, i) => p.restore(snap[i] ?? []));
+      fb.frame = best;
+    }
+    if (target > fb.frame && l.flags.usesInputs && !this.warned.has(`fbin:${id}`)) {
+      this.warned.add(`fbin:${id}`);
+      log("warn", `レイヤー ${id}: フィードバックを途中から描き直すとき、inputs.layer と画像の入力は空になる(シークすると書き出しと絵が変わることがある)`);
+    }
+    for (let f = fb.frame + 1; f <= target; f++) {
+      await this.drawLayerAt(l, id, f);
+      fb.frame = f;
+      this.saveFb(l, f, progs);
+    }
+  }
+
+  private saveFb(l: Loaded, f: number, progs: IsfProgram[]) {
+    const fb = l.fb!;
+    const start = l.clock.start;
+    if ((f - start) % fb.interval !== 0 || fb.saves.has(f)) return;
+    const snap = progs.map((p) => p.snapshot());
+    fb.saves.set(f, snap);
+    if (!fb.bytes) fb.bytes = snap.flat().reduce((n, s) => n + s.data.byteLength, 0) || 1;
+    // 上限を超えたら間隔を倍にして、間の保存点を捨てる
+    while ((fb.saves.size - 1) * fb.bytes > SAVE_BUDGET && fb.interval < 1e6) {
+      fb.interval *= 2;
+      for (const k of [...fb.saves.keys()]) if (k >= start && (k - start) % fb.interval !== 0) fb.saves.delete(k);
+    }
+  }
+
+  /** 作品のフレーム W のレイヤーを描き、エフェクトもかける(フィードバックを進めるための途中のフレーム。合成はしない) */
+  private async drawLayerAt(l: Loaded, id: string, W: number) {
+    const lf = l.clock.layerFrame(W);
+    const lframe = Math.floor(lf + 1e-9);
+    const t = lf / this.fps;
+    const toWork = l.clock.toWork;
+    seed(this.project.seed ?? 0, lframe);
+    const p = this.paramsAt(id, evalParams(l.params, l.types, lf), W / this.fps);
+    if (l.sim && l.def.mode === "stateful") await this.advanceSim(l, id, lframe);
+    const ctx = {
+      g: l.renderer.g, t, frame: lframe, width: l.renderer.canvas.width, height: l.renderer.canvas.height, p, rand, canvas: l.renderer.canvas,
+      events: bindTime(this.events, TIME_ARGS.events, toWork), section: (name: string, x: number) => this.section(name, toWork(x)), beats: (x: number) => this.beats(toWork(x)),
+      markers: this.markers, tracks: l.tracks, inputs: { layer: () => null },
+    };
+    try {
+      await l.renderer.frame(() => l.def.draw(ctx, l.state));
+    } catch (e) {
+      if (l.failedAt < 0) log("error", `draw で例外(frame ${W}): ${errorText(e)}`);
+      l.failedAt = W;
+    }
+    const fxValues = l.fx.filter((e) => e.enabled).map((e) => evalParams(e.entries, e.types, lf));
+    const tex = this.applyFx(l, l.renderer.canvas, fxValues, t, lframe);
+    if (tex) this.comp!.gl.deleteTexture(tex);
+  }
+
+  /** sequential のレイヤーに、PERSISTENT のエフェクトがかかっているか */
+  private seqFb(l: Loaded): boolean {
+    return l.fx.some((e) => e.enabled && e.prog.persistent);
   }
 
   /** stateful: 状態をレイヤーのフレーム F まで進める(直前の保存点か今の状態から、近いほうで) */
@@ -388,6 +494,9 @@ export class Engine {
     const l = this.layers.get(id);
     if (!l) return;
     await this.loadLayer(l.info, l, true);
+    // エフェクトの前のフレームの結果も先頭からやり直す
+    const cur = this.layers.get(id);
+    for (const e of cur?.fx ?? []) if (e.prog.persistent) e.prog.reset();
   }
 
   /** sequential: レイヤーのフレーム f を描く(追いつくための途中のフレーム。合成はしない) */
@@ -409,6 +518,12 @@ export class Engine {
       l.failedAt = f;
     }
     l.seqFrame = f;
+    // 前のフレームの結果を使うエフェクトは、途中のフレームでもかけて進めておく
+    if (this.seqFb(l)) {
+      const fxValues = l.fx.filter((e) => e.enabled).map((e) => evalParams(e.entries, e.types, f));
+      const tex = this.applyFx(l, l.renderer.canvas, fxValues, t, f);
+      if (tex) this.comp!.gl.deleteTexture(tex);
+    }
   }
 
   /** 先に描いておく(プレビューで止まっているとき)。全レイヤーが pure か stateful のときだけ。描けたら true */
@@ -432,6 +547,7 @@ export class Engine {
       log("warn", `dispose で例外: ${errorText(e)}`);
     }
     l.renderer.dispose();
+    if (l.fbLast) this.comp?.gl.deleteTexture(l.fbLast);
     this.layers.delete(id);
     this.cache?.dropLayer(id);
     this.inputSources.delete(id);
@@ -462,9 +578,9 @@ export class Engine {
         const body = await r.json();
         if (!r.ok || !body.ok) throw diagError(body);
         const isf = createIsf(body.source, body.meta, w, h);
-        // PERSISTENT のバッファを使うシェーダーは前のフレームに依存するので、逐次(戻るときは先頭から)として扱う
+        // PERSISTENT のバッファを使うシェーダーは前のフレームに依存する(フィードバック)。保存点から進める stateful として扱う(modeOf)
         // image 入力には、同じ名前のレイヤーの描画結果を渡す(inputs.layer と同じく、自分より下のレイヤー)
-        def = { mode: isf.persistent ? "sequential" : "pure", renderer: "shader", isf: body.meta, draw: ({ t, frame, p, inputs }: any) => isf.setUniforms(p, t, 1 / this.fps, frame, inputs) };
+        def = { mode: "pure", feedbackProg: isf.persistent ? isf.prog : null, renderer: "shader", isf: body.meta, draw: ({ t, frame, p, inputs }: any) => isf.setUniforms(p, t, 1 / this.fps, frame, inputs) };
         renderer = isf;
       } else {
         // 変換エラーは診断のJSONで返ってくるので、importの前に確かめる
@@ -509,12 +625,12 @@ export class Engine {
       }
       this.layers.set(info.id, {
         url: info.url!, def, renderer, state, params, types, tracks: this.bindTracks(makeTracks(def.tracks, info.tracks, this.fps), clock, flags), failedAt: -1, clock, settings, resolution: res,
-        gen: ++this.gen, flags, tracksHash: hashText(JSON.stringify(info.tracks ?? null)), info, paramsHash: hashText(JSON.stringify(info.params ?? null)), sim, seqFrame: -1, fx: prev?.fx ?? [], nested,
+        gen: ++this.gen, flags, tracksHash: hashText(JSON.stringify(info.tracks ?? null)), info, paramsHash: hashText(JSON.stringify(info.params ?? null)), sim, seqFrame: -1, fx: prev?.fx ?? [], nested, fb: null, fbLast: null,
       });
       this.cache?.dropLayer(info.id);
       this.inputSources.delete(info.id);
       if (info.kind !== "comp") post(`/declare?work=${encodeURIComponent(this.work)}&sketch=${encodeURIComponent(info.sketch)}`, JSON.stringify({
-        mode: def.mode ?? "sequential", renderer: def.renderer ?? (info.kind === "isf" ? "shader" : "canvas2d"), params: declaredParams(def), tracks: def.tracks ?? null,
+        mode: def.feedbackProg ? "stateful" : def.mode ?? "sequential", renderer: def.renderer ?? (info.kind === "isf" ? "shader" : "canvas2d"), params: declaredParams(def), tracks: def.tracks ?? null,
       })).catch(() => {});
       if (!fresh) log("info", `${this.tag}${nameOf(info)} を読み込んだ`);
       return true;
@@ -561,7 +677,7 @@ export class Engine {
 
   /** モーションブラーは時刻だけで決まるスケッチでしかかけられない */
   private allPure(): boolean {
-    const bad = this.order.filter((id) => (this.layers.get(id)?.def.mode ?? "sequential") !== "pure");
+    const bad = this.order.filter((id) => { const l = this.layers.get(id); return !l || this.modeOf(l) !== "pure"; });
     if (bad.length && !this.warned.has("blur")) {
       this.warned.add("blur");
       log("warn", `モーションブラーをかけない: ${bad.join("、")} が pure ではない(状態を持つスケッチは1フレームの中の時刻を描き分けられない)`);
@@ -617,6 +733,7 @@ export class Engine {
         if (fxValues.length) key += `|fx:${l.fx.filter((e) => e.enabled).map((e) => e.shader).join(",")}:${JSON.stringify(fxValues)}`;
         // stateful は、それまでの入力全体(params とクリップ)でも結果が変わる
         if (mode === "stateful") key += `|${l.paramsHash}|${l.tracksHash}`;
+        if (this.fbProgs(l).length) key += `|fb:${this.fbKey(l)}`;
         // プリコンポーズは参照先の中身が変わったら別の絵
         if (l.nested) key += `|comp:${l.nested.contentKey}`;
         const tex = this.cache!.get(key);
@@ -629,15 +746,23 @@ export class Engine {
       if (mode === "sequential" && lframe === l.seqFrame) {
         // 同じフレームを2度描くと状態が進んでしまうので、描いてあるcanvasをそのまま使う
         drawn.set(id, l.renderer.canvas);
-        const tex = this.applyFx(l, l.renderer.canvas, fxValues, t, lframe);
-        if (tex) {
-          temp.push(tex);
-          textures.set(id, tex);
+        if (this.seqFb(l)) {
+          // 前のフレームの結果を使うエフェクトは2度かけると進んでしまうので、前にかけた結果を使う
+          if (l.fbLast) textures.set(id, l.fbLast);
+        } else {
+          const tex = this.applyFx(l, l.renderer.canvas, fxValues, t, lframe);
+          if (tex) {
+            temp.push(tex);
+            textures.set(id, tex);
+          }
         }
         complete = false;
         continue;
       }
-      if (mode === "stateful") await this.advanceSim(l, id, lframe);
+      // フィードバック: 前のフレームの結果を、このフレームの直前まで進めておく
+      const fbp = mode === "sequential" ? [] : this.fbProgs(l);
+      if (fbp.length) await this.advanceFb(l, id, frame, fbp);
+      if (mode === "stateful" && l.sim) await this.advanceSim(l, id, lframe);
       const toWork = l.clock.toWork;
       const inputs = {
         layer: (name: string): HTMLCanvasElement | null => {
@@ -672,7 +797,17 @@ export class Engine {
       drawn.set(id, l.renderer.canvas);
       // エフェクトをかける(inputs.layer で引かれるのは、かける前の canvas)
       const out = this.applyFx(l, l.renderer.canvas, fxValues, t, lframe);
-      if (cacheable && l.failedAt < 0 && !l.flags.usesInputs) {
+      if (fbp.length) {
+        l.fb!.frame = frame;
+        this.saveFb(l, frame, fbp);
+      }
+      if (mode === "sequential" && out && this.seqFb(l)) {
+        // 同じフレームの描き直しで使うので、レイヤーが持つ
+        if (l.fbLast) comp.gl.deleteTexture(l.fbLast);
+        l.fbLast = out;
+        textures.set(id, out);
+        complete = false;
+      } else if (cacheable && l.failedAt < 0 && !l.flags.usesInputs) {
         const c = l.renderer.canvas;
         const tex = out ?? comp.capture(c);
         this.cache!.put(key, { tex, bytes: c.width * c.height * 4, layer: id, frame });

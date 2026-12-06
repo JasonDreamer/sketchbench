@@ -254,7 +254,7 @@ export default defineSketch({
 
 ### シェーダー(ISF)
 
-`sketch.ts` の代わりに `shader.fs` を置くとシェーダーモードになります。先頭のJSONで入力を宣言し、`TIME`、`RENDERSIZE`、`FRAMEINDEX`、`isf_FragNormCoord` が使えます。入力型は float、bool、long、color、point2D、event、image です。image 型の入力には、同じ名前のレイヤー(自分より下にあり、今のフレームで出ているもの)の絵が入ります。`PASSES` の複数パス(`TARGET`、`WIDTH`・`HEIGHT`、`FLOAT`、`PERSISTENT`)も使えます。`PERSISTENT` のバッファを使うと前のフレームの結果を読めますが、レイヤーは sequential の扱いになります(シークすると先頭から描き直す)。
+`sketch.ts` の代わりに `shader.fs` を置くとシェーダーモードになります。先頭のJSONで入力を宣言し、`TIME`、`RENDERSIZE`、`FRAMEINDEX`、`isf_FragNormCoord` が使えます。入力型は float、bool、long、color、point2D、event、image です。image 型の入力には、同じ名前のレイヤー(自分より下にあり、今のフレームで出ているもの)の絵が入ります。`PASSES` の複数パス(`TARGET`、`WIDTH`・`HEIGHT`、`FLOAT`、`PERSISTENT`)も使えます。`PERSISTENT` のバッファを使うと前のフレームの結果を読めます(フィードバック)。アプリが2秒ごとにバッファを保存しておき、シークしたときはそこから描き直すので、プレビューと書き出しで同じ絵になります(モーションブラーはかからない)。
 
 ### プリコンポーズ(別の作品を重ねる)
 
@@ -267,7 +267,7 @@ export default defineSketch({
 
 ### エフェクト
 
-レイヤーの描画結果に ISF のフィルタを順にかけます。project.json のレイヤーに `"effects": [{ "shader": "effects/bloom", "params": { "intensity": 1.5 }, "enabled": true }]` と並べ、上から順にかかります。足すときは MCP の `add_effect` を使うと、作業フォルダの `effects/` の棚から作品の `effects/<名前>/` へ写してレイヤーに足します(棚: bloom、blur、chromatic、grain、vignette、grade。`list_effects` で一覧)。
+レイヤーの描画結果に ISF のフィルタを順にかけます。project.json のレイヤーに `"effects": [{ "shader": "effects/bloom", "params": { "intensity": 1.5 }, "enabled": true }]` と並べ、上から順にかかります。足すときは MCP の `add_effect` を使うと、作業フォルダの `effects/` の棚から作品の `effects/<名前>/` へ写してレイヤーに足します(棚: bloom、blur、chromatic、grain、vignette、grade、trails(残像。前のフレームを使うフィードバック)。`list_effects` で一覧)。
 
 - エフェクトのシェーダーは image 型の `inputImage` を受ける ISF です。自分で書くなら作品の `effects/<名前>/shader.fs` に置いて `shader` にその場所を書きます
 - params はキーフレームにできます。`set_keyframes` の `property` は `effects.<番号>.<名前>`(例 `effects.1.intensity`)

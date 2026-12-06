@@ -57,6 +57,9 @@ function evalSize(expr: string | undefined, vars: Record<string, number>, fallba
 export interface GlImage { tex: WebGLTexture; w: number; h: number }
 const isGlImage = (x: unknown): x is GlImage => !!x && typeof x === "object" && "tex" in (x as object) && (x as any).tex instanceof WebGLTexture;
 
+/** PERSISTENT のバッファの中身(フィードバックの保存点)。float のバッファは Float32Array */
+export type PersistentSnap = { name: string; w: number; h: number; data: Uint8Array | Float32Array }[];
+
 interface Target { name: string; persistent: boolean; float: boolean; w: number; h: number; tex: WebGLTexture[]; fb: WebGLFramebuffer[]; cur: number }
 
 export class IsfProgram {
@@ -168,6 +171,39 @@ ${body}`;
         gl.clear(gl.COLOR_BUFFER_BIT);
       }
     }
+  }
+
+  /** PERSISTENT のバッファの今の中身を読み出す(フィードバックの保存点) */
+  snapshot(): PersistentSnap {
+    const gl = this.gl;
+    const out: PersistentSnap = [];
+    for (const t of this.targets.values()) {
+      if (!t.persistent) continue;
+      const float = t.float && this.floatOk;
+      const data = float ? new Float32Array(t.w * t.h * 4) : new Uint8Array(t.w * t.h * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb[t.cur]);
+      gl.readPixels(0, 0, t.w, t.h, gl.RGBA, float ? gl.FLOAT : gl.UNSIGNED_BYTE, data);
+      out.push({ name: t.name, w: t.w, h: t.h, data });
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return out;
+  }
+
+  /** snapshot() の中身に戻す(空なら全部空にする)。大きさが変わっていたバッファは空のまま */
+  restore(snap: PersistentSnap) {
+    const gl = this.gl;
+    this.reset();
+    for (const s of snap) {
+      const p = this.passes.find((x) => x.target === s.name);
+      if (!p) continue;
+      const t = this.target(p, s.w, s.h);
+      t.cur = 0;
+      gl.bindTexture(gl.TEXTURE_2D, t.tex[0]);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s.w, s.h, gl.RGBA, s.data instanceof Float32Array ? gl.FLOAT : gl.UNSIGNED_BYTE, s.data);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   /**
