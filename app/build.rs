@@ -17,6 +17,8 @@ const COMMANDS: &[&str] = &[
     "render_stills",
     "relink_pick",
     "assets_list",
+    "effects_library",
+    "effect_copy",
     "assets_import",
     "lsp_start",
     "lsp_send",

@@ -12,6 +12,7 @@ mod edit;
 mod export;
 mod ffmpeg;
 mod video;
+mod fx;
 mod history;
 mod mcp;
 mod midi;
@@ -171,6 +172,20 @@ async fn relink_pick(app: AppHandle, from: String) -> CmdResult {
     let src = fp.into_path().map_err(|e| e.to_string())?;
     let to = assets_check::import_file(&dir, &src)?;
     Ok(json!({ "to": to }))
+}
+
+/// エフェクトの棚の一覧
+#[tauri::command]
+fn effects_library(app: AppHandle) -> CmdResult {
+    Ok(json!({ "effects": fx::library(&core(&app).ws) }))
+}
+
+/// 棚のエフェクトを開いている作品に写す(レイヤーへの追加は UI が updateLayer で行う)。作品の中の場所を返す
+#[tauri::command]
+fn effect_copy(app: AppHandle, name: String) -> CmdResult {
+    let c = core(&app);
+    let dir = c.work_dir()?;
+    Ok(json!({ "shader": fx::copy_into_work(&c.ws, &dir, &name)? }))
 }
 
 /// 開いている作品の素材の一覧
@@ -446,6 +461,8 @@ fn main() {
             render_stills,
             relink_pick,
             assets_list,
+            effects_library,
+            effect_copy,
             assets_import,
             lsp_start,
             lsp_send,

@@ -10,10 +10,12 @@ works/<作品名>/
   sketches/<名前>/
     sketch.ts        描画コード(TypeScript)
     shader.fs        またはISFシェーダー(sketch.tsの代わり)
+  effects/<名前>/shader.fs  この作品で使うエフェクト(ISF)
   assets/            画像・フォント・データなど
   .cache/            アプリが作るキャッシュ(触らない)
   renders/           書き出し先(触らない)
 templates/           新規作品のひな形
+effects/             エフェクトの棚(作品へ写して使う)
 types/               型定義(アプリが更新するので編集しない)
 ```
 
@@ -252,7 +254,15 @@ export default defineSketch({
 
 ### シェーダー(ISF)
 
-`sketch.ts` の代わりに `shader.fs` を置くとシェーダーモードになります。先頭のJSONで入力を宣言し、`TIME`、`RENDERSIZE`、`FRAMEINDEX`、`isf_FragNormCoord` が使えます。今は単一パスで、入力型は float、bool、long、color、point2D、event だけです。
+`sketch.ts` の代わりに `shader.fs` を置くとシェーダーモードになります。先頭のJSONで入力を宣言し、`TIME`、`RENDERSIZE`、`FRAMEINDEX`、`isf_FragNormCoord` が使えます。入力型は float、bool、long、color、point2D、event、image です。image 型の入力には、同じ名前のレイヤー(自分より下にあり、今のフレームで出ているもの)の絵が入ります。`PASSES` の複数パス(`TARGET`、`WIDTH`・`HEIGHT`、`FLOAT`、`PERSISTENT`)も使えます。`PERSISTENT` のバッファを使うと前のフレームの結果を読めますが、レイヤーは sequential の扱いになります(シークすると先頭から描き直す)。
+
+### エフェクト
+
+レイヤーの描画結果に ISF のフィルタを順にかけます。project.json のレイヤーに `"effects": [{ "shader": "effects/bloom", "params": { "intensity": 1.5 }, "enabled": true }]` と並べ、上から順にかかります。足すときは MCP の `add_effect` を使うと、作業フォルダの `effects/` の棚から作品の `effects/<名前>/` へ写してレイヤーに足します(棚: bloom、blur、chromatic、grain、vignette、grade。`list_effects` で一覧)。
+
+- エフェクトのシェーダーは image 型の `inputImage` を受ける ISF です。自分で書くなら作品の `effects/<名前>/shader.fs` に置いて `shader` にその場所を書きます
+- params はキーフレームにできます。`set_keyframes` の `property` は `effects.<番号>.<名前>`(例 `effects.1.intensity`)
+- `inputs.layer()` で引けるのは、エフェクトをかける前の絵です
 
 ## 守ること
 
@@ -293,6 +303,7 @@ Sketchbench のMCPサーバー(`sketchbench`)につながっていれば、人�
 | `list_history` / `restore_history` | 履歴(git)の一覧と巻き戻し(その作品だけ) |
 | `set_project` / `set_timing` / `set_audio` | 作品の大きさ・fps・尺、BPMと拍0とマーカー(区間)、音声トラック(作品の assets/ に置いたファイル) |
 | `set_loop` / `relink_asset` | ループ範囲を決める。リンク切れの素材(get_diagnostics の `missingAssets`)を付け替える(作品の外のファイルは assets/ に写す) |
+| `list_effects` / `add_effect` | エフェクトの棚の一覧と入力、棚のエフェクトを作品へ写してレイヤーの最後に足す(`params` も渡せる) |
 | `get_ui_context` | 人がアプリで指し示しているもの(作品、フレーム、選んだクリップ、プレビュー上で Alt+ドラッグで囲んだ範囲)と画像 |
 
 スケッチのファイル(sketch.ts、shader.fs)は直接編集してかまいません。保存すると5秒後に履歴へ自動でコミットされ、MCPのツールで変えた分はツール呼び出しごとにコミットされます。

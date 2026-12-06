@@ -121,6 +121,7 @@ fn layer_item_schema() -> Value {
             },
             "resolution": { "type": "number", "minimum": 0.1, "maximum": 1 },
             "visible": { "type": "boolean" },
+            "effects": { "type": "array", "items": { "type": "object", "required": ["shader"], "properties": { "shader": { "type": "string" }, "params": { "type": "object" }, "enabled": { "type": "boolean" } } } },
         },
     })
 }

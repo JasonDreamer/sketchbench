@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-effect-copy"
+description = "Enables the effect_copy command without any pre-configured scope."
+commands.allow = ["effect_copy"]
+
+[[permission]]
+identifier = "deny-effect-copy"
+description = "Denies the effect_copy command without any pre-configured scope."
+commands.deny = ["effect_copy"]

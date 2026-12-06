@@ -38,7 +38,19 @@ export const LAYER_PROPS = ["opacity", "transform.position", "transform.scale", 
 
 /** レイヤーの値を "transform.position" のような道筋で引く */
 export function propOf(l: LayerLike, path: string): unknown {
+  // エフェクトの params: "effects.<番号>.<名前>" は layers[].effects[番号].params[名前]
+  const fx = /^effects\.(\d+)\.(.+)$/.exec(path);
+  if (fx) return (l as any).effects?.[Number(fx[1])]?.params?.[fx[2]];
   return path.split(".").reduce<any>((o, k) => (o == null ? undefined : o[k]), l);
+}
+
+/** キーを打てる値の一覧(合成の値と、エフェクトの params) */
+export function keyableProps(l: LayerLike): string[] {
+  const out: string[] = [...LAYER_PROPS];
+  ((l as any).effects ?? []).forEach((e: any, i: number) => {
+    for (const name of Object.keys(e?.params ?? {})) out.push(`effects.${i}.${name}`);
+  });
+  return out;
 }
 
 /** 作品のフレーム → レイヤーのフレーム(paramsと合成の値のキーはレイヤーのフレームで持つ) */
@@ -95,7 +107,7 @@ export function rowsOf(p: ProjectLike, decls: Record<string, any>): Row[] {
   // 上のレイヤーを上に(合成の順は layers の後ろほど上)
   for (const l of [...p.layers].reverse()) {
     rows.push({ kind: "layer", h: 20, layer: l.id });
-    for (const prop of LAYER_PROPS) {
+    for (const prop of keyableProps(l)) {
       const keys = keysOf(propOf(l, prop));
       if (keys.length) rows.push({ kind: "keys", h: 18, layer: l.id, prop, keys });
     }

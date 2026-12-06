@@ -3,7 +3,7 @@
 // 左の一覧で表示するカーブを選ぶ。色はカーブごとに決まった順で付け、一覧と曲線の端に名前を出す(色だけで見分けない)。
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { evaluate, PRESETS } from "../../../packages/runtime/src/keyframes";
-import { keysOf, layerFrame, propOf, workFrame, type KeyLike, type LayerLike, type ProjectLike } from "./timeline-model";
+import { keyableProps, keysOf, layerFrame, propOf, workFrame, type KeyLike, type LayerLike, type ProjectLike } from "./timeline-model";
 
 /** カテゴリの色(dataviz の参照パレットの暗い背景用。背景 #191a1e で6つの検査を通した) */
 const SERIES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9", "#e66767"];
@@ -57,7 +57,7 @@ export function GraphEditor(props: {
         }
       };
       for (const [name, entry] of Object.entries(l.params ?? {})) add(name, { param: name }, entry, props.decls?.[l.sketch]?.params?.[name]?.type ?? "float");
-      for (const prop of ["opacity", "transform.rotation", "transform.scale", "transform.position", "transform.anchor"]) {
+      for (const prop of keyableProps(l)) {
         add(prop, { property: prop }, propOf(l, prop), prop === "transform.position" || prop === "transform.anchor" ? "vec2" : "float");
       }
     }

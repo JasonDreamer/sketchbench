@@ -23,6 +23,8 @@ export interface LayerSettings {
   resolution?: number;
   /** false で合成に入れない(inputs.layer やマットからは使える) */
   visible?: boolean;
+  /** エフェクトチェーン(上から順にかける)。shader は作品の中の ISF のフォルダ */
+  effects?: { shader: string; params?: Record<string, unknown>; enabled?: boolean }[];
 }
 
 /** レイヤー時刻と作品時刻の対応。設定が変わってもsetupで作った関数が新しい値を使うよう、同じオブジェクトを書き換える */

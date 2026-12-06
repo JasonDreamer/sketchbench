@@ -113,6 +113,18 @@ fn keyed_mut<'a>(v: &'a mut Value, t: &KeyTarget, init: &Value) -> Result<&'a mu
             let value = clip.entry("value").or_insert_with(|| json!({}));
             value.as_object_mut().ok_or("value がオブジェクトではない")?.entry(f.clone()).or_insert_with(|| init.clone())
         }
+        // エフェクトの params: "effects.<番号>.<名前>"
+        (None, None, None, None) if t.property.as_deref().is_some_and(|p| p.starts_with("effects.")) => {
+            let prop = t.property.as_deref().unwrap();
+            let mut it = prop.splitn(3, '.').skip(1);
+            let (Some(i), Some(name)) = (it.next().and_then(|i| i.parse::<usize>().ok()), it.next()) else {
+                return Err("エフェクトの値は effects.<番号>.<名前>".into());
+            };
+            let l = layer_mut(v, &t.layer)?;
+            let fx = l.get_mut("effects").and_then(|e| e.as_array_mut()).and_then(|a| a.get_mut(i)).and_then(|e| e.as_object_mut()).ok_or(format!("エフェクト {i} がない"))?;
+            let params = fx.entry("params").or_insert_with(|| json!({}));
+            params.as_object_mut().ok_or("params がオブジェクトではない")?.entry(name.to_string()).or_insert_with(|| init.clone())
+        }
         (None, None, None, None) if t.property.is_some() => {
             let prop = t.property.as_deref().unwrap();
             if !LAYER_PROPS.contains(&prop) {

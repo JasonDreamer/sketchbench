@@ -256,6 +256,16 @@ pub struct SetAudioArg {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct AddEffectArg {
+    pub work: String,
+    pub layer: String,
+    /// 棚(作業フォルダの effects/)のエフェクトの名前。list_effects で一覧
+    pub effect: String,
+    /// エフェクトの入力の値(省略すると既定値)。キーフレームは set_keyframes の property "effects.<番号>.<名前>"
+    pub params: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct SetLoopArg {
     pub work: String,
     /// ループ範囲の開始と終了(作品のフレーム、[start, end))。両方省略で外す
@@ -613,6 +623,34 @@ impl Tools {
         };
         match self.apply(&a.work, edit::Op::RelinkAsset { from: a.from, to: to.clone() }) {
             Ok(_) => ok_json(json!({ "ok": true, "to": to })),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "エフェクトの棚の一覧(名前・説明・入力)。レイヤーには add_effect で足す", annotations(read_only_hint = true))]
+    async fn list_effects(&self) -> Result<CallToolResult, ErrorData> {
+        ok_json(crate::fx::library(&self.core.ws))
+    }
+
+    #[tool(description = "棚のエフェクトを作品に写し、レイヤーのエフェクトチェーンの最後に足す。並べ替えや削除は update_layer の effects")]
+    async fn add_effect(&self, Parameters(a): Parameters<AddEffectArg>) -> Result<CallToolResult, ErrorData> {
+        let dir = match self.dir(&a.work) {
+            Ok(d) => d,
+            Err(e) => return fail(e),
+        };
+        let shader = match crate::fx::copy_into_work(&self.core.ws, &dir, &a.effect) {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        let p: Value = std::fs::read_to_string(dir.join("project.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let Some(layer) = p["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["id"] == a.layer.as_str())) else { return fail(format!("レイヤー {} がない", a.layer)) };
+        let mut effects = layer["effects"].as_array().cloned().unwrap_or_default();
+        effects.push(json!({ "shader": shader, "params": a.params.unwrap_or_default(), "enabled": true }));
+        let index = effects.len() - 1;
+        let mut set = serde_json::Map::new();
+        set.insert("effects".into(), json!(effects));
+        match self.apply(&a.work, edit::Op::UpdateLayer { layer: a.layer, set }) {
+            Ok(_) => ok_json(json!({ "ok": true, "shader": shader, "index": index })),
             Err(e) => fail(e),
         }
     }

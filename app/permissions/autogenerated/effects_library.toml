@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-effects-library"
+description = "Enables the effects_library command without any pre-configured scope."
+commands.allow = ["effects_library"]
+
+[[permission]]
+identifier = "deny-effects-library"
+description = "Denies the effects_library command without any pre-configured scope."
+commands.deny = ["effects_library"]

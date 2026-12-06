@@ -529,7 +529,7 @@ export function App() {
         return (
           <div class="side">
             <Show when={project()}>
-              {(p) => <ParamPanel project={p()} decls={decls()} frame={currentFrame} edit={edit} status={setStatus} api={(a) => (params = a)} />}
+              {(p) => <ParamPanel work={work() ?? ""} project={p()} decls={decls()} frame={currentFrame} edit={edit} status={setStatus} api={(a) => (params = a)} />}
             </Show>
             <Inspector item={selectedClip()} edit={edit} />
           </div>

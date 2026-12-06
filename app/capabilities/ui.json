@@ -22,6 +22,8 @@
     "allow-render-stills",
     "allow-relink-pick",
     "allow-assets-list",
+    "allow-effects-library",
+    "allow-effect-copy",
     "allow-assets-import",
     "allow-lsp-start",
     "allow-lsp-send",

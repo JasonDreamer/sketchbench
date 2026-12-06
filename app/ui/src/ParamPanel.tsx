@@ -1,10 +1,12 @@
 // パラメータパネル。レイヤーごとに、合成の設定と、スケッチのparams宣言から作った入力欄をTweakpaneで出し、キーフレームを打つ。
 // 値の正は project.json(Rustコア)なので、ここは操作を送るだけ。表示は現在フレームで評価した値。
 // paramsと合成の値のキーはレイヤーのフレームで持つ(作品のフレームとは開始・オフセット・速度の分ずれる)。
-import { createEffect, on, onCleanup, onMount } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Pane } from "tweakpane";
 import { evaluate, isKeyed } from "../../../packages/runtime/src/keyframes";
 import { layerFrame, propOf, type LayerLike, type ProjectLike } from "./timeline-model";
+import { invoke } from "@tauri-apps/api/core";
+import { isfInputs, type IsfInput } from "../../../packages/runtime/src/isf";
 
 type KeyMsg = { key: string; code: string; shift: boolean; ctrl: boolean; alt?: boolean };
 export type ParamApi = { key(k: KeyMsg): boolean };
@@ -53,7 +55,12 @@ const fromUi = (type: string, v: any): unknown => {
   return v;
 };
 
+/** ISF の入力型を、パネルの型へ */
+const FX_TYPE: Record<string, string> = { float: "float", long: "int", bool: "bool", event: "bool", point2d: "vec2", color: "rgba" };
+type FxEntry = { shader: string; params?: Record<string, unknown>; enabled?: boolean };
+
 export function ParamPanel(props: {
+  work: string;
   project: ProjectLike;
   decls: Record<string, any>;
   frame: () => number;
@@ -62,6 +69,18 @@ export function ParamPanel(props: {
   api: (a: ParamApi) => void;
 }) {
   let host!: HTMLDivElement;
+  /** エフェクトのシェーダーの入力(作品の中の場所ごと)と、棚の一覧 */
+  const [fxMeta, setFxMeta] = createSignal<Record<string, IsfInput[]>>({});
+  const [library, setLibrary] = createSignal<{ name: string; description?: string }[]>([]);
+  invoke<{ effects: { name: string; description?: string }[] }>("effects_library").then((r) => setLibrary(r.effects), () => {});
+  const effectsOf = (id: string): FxEntry[] => ((layerOf(id) as any)?.effects ?? []) as FxEntry[];
+  const loadMeta = async (shader: string) => {
+    try {
+      const r = await fetch(`http://sb.localhost/work/${encodeURIComponent(props.work)}/isf/${shader}`);
+      const b = await r.json();
+      if (b.ok) setFxMeta((m) => ({ ...m, [shader]: isfInputs(b.meta).filter((i) => i.type !== "image") }));
+    } catch {}
+  };
   let pane: Pane | null = null;
   let rows: Row[] = [];
   let shape = "";
@@ -148,6 +167,44 @@ export function ParamPanel(props: {
     const others = Object.fromEntries([["なし", ""], ...props.project.layers.filter((x) => x.id !== id).map((x) => [x.id, x.id])]);
     add(f, { layer: id, name: "マット", type: "enum", target: null, entry: () => layerOf(id)?.matte?.layer ?? "", fallback: "", set: (v) => upd("matte", v ? { layer: v, mode: layerOf(id)?.matte?.mode ?? "alpha" } : null) }, { options: others });
     add(f, { layer: id, name: "マットの種類", type: "enum", target: null, entry: () => layerOf(id)?.matte?.mode ?? "alpha", fallback: "alpha", set: (v) => upd("matte", layerOf(id)?.matte ? { ...layerOf(id)!.matte!, mode: v } : null) }, { options: MATTE_MODES });
+    // エフェクトチェーン(上から順にかける)
+    const fx = folder.addFolder({ title: "エフェクト", expanded: effectsOf(id).length > 0 });
+    const setFx = (list: FxEntry[]) => props.edit({ op: "updateLayer", layer: id, set: { effects: list.length ? list : null } });
+    effectsOf(id).forEach((e, k) => {
+      const ef = fx.addFolder({ title: `${k + 1}. ${e.shader.replace(/^effects\//, "")}${e.enabled === false ? "(止めている)" : ""}` });
+      add(ef, { layer: id, name: "使う", type: "bool", target: null, entry: () => effectsOf(id)[k]?.enabled !== false, fallback: true,
+        set: (v) => ({ op: "updateLayer", layer: id, set: { effects: effectsOf(id).map((x, j) => (j === k ? { ...x, enabled: !!v } : x)) } }) }, {});
+      for (const inp of fxMeta()[e.shader] ?? []) {
+        const type = FX_TYPE[inp.type] ?? "float";
+        const opts: Record<string, unknown> = { label: inp.name };
+        if (type === "float" || type === "int") {
+          if (inp.min !== undefined) opts.min = inp.min;
+          if (inp.max !== undefined) opts.max = inp.max;
+          if (type === "int") opts.step = 1;
+        } else if (type === "rgba") opts.color = { type: "float" };
+        add(ef, {
+          layer: id, name: inp.name, type, target: { property: `effects.${k}.${inp.name}` },
+          entry: () => effectsOf(id)[k]?.params?.[inp.name], fallback: inp.default,
+          set: (v) => ({ op: "updateLayer", layer: id, set: { effects: effectsOf(id).map((x, j) => (j === k ? { ...x, params: { ...(x.params ?? {}), [inp.name]: v } } : x)) } }),
+        }, opts);
+      }
+      const list = effectsOf(id);
+      ef.addButton({ title: "ひとつ前へ" }).on("click", () => k > 0 && setFx(list.map((x, j) => (j === k - 1 ? list[k] : j === k ? list[k - 1] : x))));
+      ef.addButton({ title: "ひとつ後へ" }).on("click", () => k < list.length - 1 && setFx(list.map((x, j) => (j === k + 1 ? list[k] : j === k ? list[k + 1] : x))));
+      ef.addButton({ title: "外す" }).on("click", () => setFx(list.filter((_, j) => j !== k)));
+    });
+    // 棚から足す
+    const pick = { add: "" };
+    const options = Object.fromEntries([["足すエフェクトを選ぶ", ""], ...library().map((x) => [`${x.name}${x.description ? `(${x.description})` : ""}`, x.name])]);
+    fx.addBinding(pick, "add", { label: "足す", options }).on("change", async (ev: { value: string }) => {
+      if (!ev.value) return;
+      try {
+        const r = await invoke<{ shader: string }>("effect_copy", { name: ev.value });
+        await setFx([...effectsOf(id), { shader: r.shader, params: {}, enabled: true }]);
+      } catch (e) {
+        props.status(String(e));
+      }
+    });
     // 重ね順と削除
     const n = props.project.layers.length;
     const i = props.project.layers.findIndex((x) => x.id === id);
@@ -246,13 +303,17 @@ export function ParamPanel(props: {
   // レイヤーの構成やparams宣言が変わったら作り直し、値だけの変更なら入れ直す
   createEffect(
     on(
-      () => [props.project, props.decls] as const,
+      () => [props.project, props.decls, fxMeta(), library()] as const,
       () => {
+        // エフェクトの入力をまだ読んでいなければ読む(読めたら作り直す)
+        for (const l of props.project.layers) for (const e of ((l as any).effects ?? []) as FxEntry[]) if (!fxMeta()[e.shader]) loadMeta(e.shader);
         const next = JSON.stringify([
           props.project.layers.map((l) => {
             const sc = propOf(l, "transform.scale");
-            return [l.id, l.sketch, props.decls?.[l.sketch]?.params ?? null, Array.isArray(isKeyed(sc) ? (sc as any).value : sc)];
+            const fx = (((l as any).effects ?? []) as FxEntry[]).map((e) => [e.shader, e.enabled !== false, !!fxMeta()[e.shader]]);
+            return [l.id, l.sketch, props.decls?.[l.sketch]?.params ?? null, Array.isArray(isKeyed(sc) ? (sc as any).value : sc), fx];
           }),
+          library().length,
         ]);
         if (next !== shape) {
           shape = next;

@@ -12,6 +12,8 @@ import { Compositor, type AlphaMode } from "./compositor.js";
 import { FrameCache, hashText } from "./cache.js";
 import { loadGlyphFont } from "./text.js";
 import { loadVideo } from "./video.js";
+import { FxRunner } from "./effects.js";
+import type { IsfProgram } from "./isf.js";
 import { bindTime, LayerClock, placement, TIME_ARGS, type LayerSettings } from "./layer.js";
 import { beatsFn, clearMidiCache, Events, fetchMidi, loadMidi, makeMarkers, MidiTrack, sectionFn, type MarkerInfo } from "./midi.js";
 
@@ -72,6 +74,17 @@ interface Loaded {
   sim: SimState | null;
   /** sequential: 最後に描いたレイヤーのフレーム(-1 はまだ描いていない) */
   seqFrame: number;
+  /** エフェクトチェーン(レイヤーの effects) */
+  fx: LayerFx[];
+}
+
+interface LayerFx {
+  shader: string;
+  prog: IsfProgram;
+  types: Record<string, string>;
+  /** 既定値に project.json の値(キーフレームつきのまま)を重ねたもの */
+  entries: Record<string, any>;
+  enabled: boolean;
 }
 
 /** stateful の保存点。frame は状態がどのフレームまで進んだか(-1 は setup の直後) */
@@ -94,6 +107,8 @@ export class Engine {
   comp: Compositor | null = null;
   /** 書き出しで出力の大きさを変えるとき(16:9 と 9:16 など)。project.json の width・height の代わりに使う */
   sizeOverride: { width: number; height: number } | null = null;
+  /** エフェクトを動かす共有の WebGL コンテキスト(使うときに作る) */
+  private fx: FxRunner | null = null;
   /** プレビューキャッシュ(プレビューのときだけ。書き出しでは null) */
   cache: FrameCache | null = null;
   private cacheBudget = 0;
@@ -155,6 +170,8 @@ export class Engine {
       this.host.replaceChild(c, this.output);
       this.output = c;
       this.comp = new Compositor(c, p.width, p.height);
+      // エフェクトのシェーダーも合成器のコンテキストで作り直す
+      this.fx = new FxRunner(this.comp.gl);
       // テクスチャはコンテキストごとに消えるので、キャッシュも作り直す
       this.cache = this.cacheBudget > 0 ? new FrameCache(this.comp.gl, this.cacheBudget) : null;
       for (const id of [...this.layers.keys()]) this.drop(id);
@@ -209,12 +226,44 @@ export class Engine {
         cur.tracksHash = hashText(JSON.stringify(info.tracks ?? null));
         cur.paramsHash = hashText(JSON.stringify(info.params ?? null));
         cur.info = info;
+        await this.loadEffects(cur, info.id);
         continue;
       }
       ok = (await this.loadLayer(info, cur)) && ok;
+      const loaded = this.layers.get(info.id);
+      if (loaded) await this.loadEffects(loaded, info.id);
     }
     this.lastFrame = -1;
     return ok;
+  }
+
+  /** レイヤーの effects を用意する(シェーダーは作品の中のフォルダ。読めないものは飛ばしてログに出す) */
+  private async loadEffects(l: Loaded, id: string) {
+    const list = l.settings.effects ?? [];
+    const ver = /[?&]v=([^&]+)/.exec(l.url)?.[1] ?? "";
+    const out: LayerFx[] = [];
+    for (const [i, e] of list.entries()) {
+      if (!e?.shader) continue;
+      try {
+        if (!this.fx) throw new Error("合成器がまだない");
+        const { prog, types, defaults } = await this.fx.program(`/work/${encodeURIComponent(work)}/isf/${e.shader}?v=${ver}`);
+        out.push({ shader: e.shader, prog, types, entries: { ...defaults, ...(e.params ?? {}) }, enabled: e.enabled !== false });
+      } catch (err) {
+        const k = `fx:${id}:${i}:${ver}`;
+        if (!this.warned.has(k)) {
+          this.warned.add(k);
+          log("error", `レイヤー ${id} のエフェクト ${e.shader} を読めない: ${errorText(err)}`);
+        }
+      }
+    }
+    l.fx = out;
+  }
+
+  /** エフェクトをかけた結果のテクスチャ(合成器のコンテキスト。呼んだ側が持つ)。エフェクトがなければ null */
+  private applyFx(l: Loaded, input: HTMLCanvasElement, values: Record<string, any>[], t: number, frame: number): WebGLTexture | null {
+    const on = l.fx.filter((e) => e.enabled);
+    if (!on.length || !this.fx) return null;
+    return this.fx.run(input, input.width, input.height, on.map((e, i) => ({ prog: e.prog, values: values[i] })), t, 1 / this.fps, frame);
   }
 
   private settingsOf(id: string): LayerSettings {
@@ -358,7 +407,9 @@ export class Engine {
         const body = await r.json();
         if (!r.ok || !body.ok) throw diagError(body);
         const isf = createIsf(body.source, body.meta, w, h);
-        def = { mode: "pure", renderer: "shader", isf: body.meta, draw: ({ t, frame, p }: any) => isf.setUniforms(p, t, 1 / this.fps, frame) };
+        // PERSISTENT のバッファを使うシェーダーは前のフレームに依存するので、逐次(戻るときは先頭から)として扱う
+        // image 入力には、同じ名前のレイヤーの描画結果を渡す(inputs.layer と同じく、自分より下のレイヤー)
+        def = { mode: isf.persistent ? "sequential" : "pure", renderer: "shader", isf: body.meta, draw: ({ t, frame, p, inputs }: any) => isf.setUniforms(p, t, 1 / this.fps, frame, inputs) };
         renderer = isf;
       } else {
         // 変換エラーは診断のJSONで返ってくるので、importの前に確かめる
@@ -403,7 +454,7 @@ export class Engine {
       }
       this.layers.set(info.id, {
         url: info.url!, def, renderer, state, params, types, tracks: this.bindTracks(makeTracks(def.tracks, info.tracks, this.fps), clock, flags), failedAt: -1, clock, settings, resolution: res,
-        gen: ++this.gen, flags, tracksHash: hashText(JSON.stringify(info.tracks ?? null)), info, paramsHash: hashText(JSON.stringify(info.params ?? null)), sim, seqFrame: -1,
+        gen: ++this.gen, flags, tracksHash: hashText(JSON.stringify(info.tracks ?? null)), info, paramsHash: hashText(JSON.stringify(info.params ?? null)), sim, seqFrame: -1, fx: prev?.fx ?? [],
       });
       this.cache?.dropLayer(info.id);
       this.inputSources.delete(info.id);
@@ -489,6 +540,8 @@ export class Engine {
     /** キャッシュから出したか、描いてキャッシュに入れたテクスチャ */
     const textures = new Map<string, WebGLTexture>();
     const hits = new Set<string>();
+    /** このフレームだけ使うテクスチャ(キャッシュしないレイヤーのエフェクトの結果)。合成のあとで消す */
+    const temp: WebGLTexture[] = [];
     let complete = true;
     for (const id of this.order) {
       const l = this.layers.get(id);
@@ -501,9 +554,12 @@ export class Engine {
       const t = lf / this.fps;
       seed(this.project.seed ?? 0, lframe);
       const p = this.paramsAt(id, evalParams(l.params, l.types, lf), tw);
+      // エフェクトの params(キーフレームはレイヤー時刻で評価)
+      const fxValues = l.fx.filter((e) => e.enabled).map((e) => evalParams(e.entries, e.types, lf));
       let key = "";
       if (cacheable) {
         key = `${id}|${l.gen}|${lf}|${lframe}|${JSON.stringify(p)}|${this.clipsKey(l, t)}|${this.globalKey}`;
+        if (fxValues.length) key += `|fx:${l.fx.filter((e) => e.enabled).map((e) => e.shader).join(",")}:${JSON.stringify(fxValues)}`;
         // stateful は、それまでの入力全体(params とクリップ)でも結果が変わる
         if (mode === "stateful") key += `|${l.paramsHash}|${l.tracksHash}`;
         const tex = this.cache!.get(key);
@@ -516,6 +572,11 @@ export class Engine {
       if (mode === "sequential" && lframe === l.seqFrame) {
         // 同じフレームを2度描くと状態が進んでしまうので、描いてあるcanvasをそのまま使う
         drawn.set(id, l.renderer.canvas);
+        const tex = this.applyFx(l, l.renderer.canvas, fxValues, t, lframe);
+        if (tex) {
+          temp.push(tex);
+          textures.set(id, tex);
+        }
         complete = false;
         continue;
       }
@@ -552,20 +613,29 @@ export class Engine {
       }
       if (mode === "sequential") l.seqFrame = lframe;
       drawn.set(id, l.renderer.canvas);
+      // エフェクトをかける(inputs.layer で引かれるのは、かける前の canvas)
+      const out = this.applyFx(l, l.renderer.canvas, fxValues, t, lframe);
       if (cacheable && l.failedAt < 0 && !l.flags.usesInputs) {
         const c = l.renderer.canvas;
-        const tex = comp.capture(c);
+        const tex = out ?? comp.capture(c);
         this.cache!.put(key, { tex, bytes: c.width * c.height * 4, layer: id, frame });
         textures.set(id, tex);
       } else {
         complete = false;
+        if (out) {
+          temp.push(out);
+          textures.set(id, out);
+        }
       }
     }
     if (this.cache && complete && sub === frame && !this.cache.complete.has(frame)) {
       this.cache.complete.add(frame);
       this.cache.changed = true;
     }
-    if (!composite) return;
+    const dropTemp = () => {
+      for (const t of temp) comp.gl.deleteTexture(t);
+    };
+    if (!composite) return dropTemp();
     comp.begin();
     const matteSources = new Set(this.order.map((id) => this.layers.get(id)?.settings.matte?.layer).filter(Boolean) as string[]);
     const place = (id: string) => {
@@ -580,6 +650,7 @@ export class Engine {
       const matte = m ? { placed: has(m.layer) && this.layers.has(m.layer) ? place(m.layer) : null, mode: m.mode ?? "alpha" } : undefined;
       comp.layer(place(id), l.settings.blend ?? "normal", matte);
     }
+    dropTemp();
   }
 
   private warned = new Set<string>();
