@@ -327,7 +327,7 @@ pub struct SetClipsArg {
 #[derive(Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSpec {
-    /// "mp4"・"png"(連番)・"prores"(ProRes 4444、アルファ付きの MOV。AE などでの重ね合わせ用)
+    /// "mp4"・"png"(連番)・"exr"(連番。16bit・32bit浮動小数)・"prores"(ProRes 4444、アルファ付きの MOV。AE などでの重ね合わせ用)
     pub format: String,
     /// 範囲(フレーム)。省略すると全体
     pub from: Option<u64>,
@@ -335,10 +335,15 @@ pub struct ExportSpec {
     /// 出力の大きさ。省略すると作品の width・height。16:9 と 9:16 のように作品と違う比率も指定できる(スケッチは width・height を見て描く)
     pub width: Option<u32>,
     pub height: Option<u32>,
-    /// 連番PNGの色深度 8(既定)か 16
+    /// 色深度。連番PNGと ProRes は 8(既定)か 16、EXR は 16(既定、半精度)か 32(単精度)
     pub depth: Option<u8>,
-    /// 連番PNGのアルファ "straight"(既定)・"premultiplied"・"none"
+    /// 連番PNGのアルファ "straight"(既定)・"premultiplied"・"none"。EXR は "premultiplied"(既定)か "none"
     pub alpha: Option<String>,
+    /// EXR の値 "linear"(既定。sRGBからリニアに直す)か "srgb"(作品の値のまま。カラーマネジメントを使わない AE 向け)
+    pub transfer: Option<String>,
+    /// true なら、マーカー・拍・イベント・クリップを AE 用の JSX と Blender 用の Python にして映像の隣に書く(JSX は映像も読み込む)
+    #[serde(default)]
+    pub timing: bool,
     /// モーションブラー { samples: 1フレームに描く回数(2〜64), shutter: 開いている割合(0.5で180度) }。pure のスケッチだけに効く
     pub motion_blur: Option<export::MotionBlur>,
     /// 音声を { lufs: 目標(例 -14), truePeak: 上限 dBTP(既定 -1) } に合わせる(MP4のみ)
@@ -360,6 +365,8 @@ impl ExportSpec {
             height: self.height,
             depth: self.depth,
             alpha: self.alpha,
+            transfer: self.transfer,
+            timing: self.timing,
             motion_blur: self.motion_blur,
             loudness: self.loudness,
             name: self.name,
@@ -374,6 +381,14 @@ pub struct ExportArg {
     pub work: String,
     #[serde(flatten)]
     pub spec: ExportSpec,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct TimingArg {
+    pub work: String,
+    /// 範囲(フレーム)。省略すると全体。スクリプトの時刻は範囲の先頭が0
+    pub from: Option<u64>,
+    pub to: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -746,17 +761,25 @@ impl Tools {
         }
     }
 
-    #[tool(description = "書き出してファイルの場所を返す(mp4 は音声付き、png は連番)。書き出し前にgitへコミットする")]
+    #[tool(description = "書き出してファイルの場所を返す(mp4・prores は音声付き、png・exr は連番のフォルダ)。書き出し前にgitへコミットする")]
     async fn export(&self, Parameters(a): Parameters<ExportArg>) -> Result<CallToolResult, ErrorData> {
-        if a.spec.format != "mp4" && a.spec.format != "png" && a.spec.format != "prores" {
-            return fail("format は mp4・png・prores");
+        if !export::FILE_FORMATS.contains(&a.spec.format.as_str()) {
+            return fail(format!("format は {}", export::FILE_FORMATS.join("・")));
         }
         crate::history::commit_work(&self.core, &a.work, "書き出し前の状態", "Sketchbench");
         let o = export::run(&self.core, a.spec.options(a.work)).await;
         if o.ok {
-            ok_json(json!({ "path": o.path, "seconds": o.elapsed, "loudness": o.loudness }))
+            ok_json(json!({ "path": o.path, "seconds": o.elapsed, "loudness": o.loudness, "timing": o.timing }))
         } else {
             fail(o.error.unwrap_or_default())
+        }
+    }
+
+    #[tool(description = "映像は書き出さず、マーカー・拍・イベント・クリップのタイミングを AE 用の JSX と Blender 用の Python にして renders/ に書く")]
+    async fn export_timing(&self, Parameters(a): Parameters<TimingArg>) -> Result<CallToolResult, ErrorData> {
+        match crate::timing::export(&self.core.ws, &a.work, a.from, a.to) {
+            Ok(files) => ok_json(json!({ "files": files })),
+            Err(e) => fail(e),
         }
     }
 

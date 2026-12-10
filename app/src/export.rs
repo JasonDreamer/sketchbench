@@ -1,13 +1,13 @@
 //! 書き出し。スケッチ用と同じ起動引数・別のWebView2環境の非表示ウィンドウで1フレームずつ描く。
 //! MP4はWebView内のWebCodecs + Mediabunnyが作ったバイト列をそのまま書く。
-//! 連番PNGは共有メモリで受け取ったRGBAをRust側でPNGにする。
+//! 連番PNG・連番EXRは共有メモリで受け取ったRGBAをRust側で変換して書く。
 //! 一時ファイル(.part)に書き、終わったら名前を変える。
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -17,11 +17,14 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use crate::core::{Core, SKETCH_ARGS};
 use crate::{workspace, wv2};
 
+/// ファイルに書き出す形式(MCP の export とキューが受け付けるもの)
+pub const FILE_FORMATS: [&str; 4] = ["mp4", "png", "exr", "prores"];
+
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportOptions {
     pub work: String,
-    /// "mp4" | "png" | "prores"(ProRes 4444、アルファ付きの MOV。ffmpeg を使う)
+    /// "mp4" | "png" | "exr" | "prores"(ProRes 4444、アルファ付きの MOV。ffmpeg を使う)
     pub format: String,
     pub from: Option<u64>,
     pub to: Option<u64>,
@@ -42,12 +45,19 @@ pub struct ExportOptions {
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
-    /// 連番PNGの色深度 8(既定)か 16
+    /// 色深度。連番PNGと ProRes は 8(既定)か 16、EXR は 16(既定、半精度)か 32(単精度)
     #[serde(default)]
     pub depth: Option<u8>,
-    /// 連番PNGのアルファ: "straight"(既定)・"premultiplied"・"none"(黒の上に重ねて不透明にする)
+    /// 連番PNGのアルファ: "straight"(既定)・"premultiplied"・"none"(黒の上に重ねて不透明にする)。
+    /// EXR は決まりに合わせて "premultiplied"(既定)か "none"
     #[serde(default)]
     pub alpha: Option<String>,
+    /// EXR の値。"linear"(既定。sRGB からリニアに直す)か "srgb"(作品の値のまま)
+    #[serde(default)]
+    pub transfer: Option<String>,
+    /// AE・Blender 用のタイミングデータのスクリプトも、映像の隣に書く
+    #[serde(default)]
+    pub timing: bool,
     /// モーションブラー。1フレームの中で samples 回描いて平均する。shutter は1フレームに対する開いている割合(0.5で180度)
     #[serde(default)]
     pub motion_blur: Option<MotionBlur>,
@@ -100,6 +110,8 @@ pub struct Outcome {
     pub label: String,
     /// 音声を正規化したときの前後の値
     pub loudness: Option<crate::audio::Normalized>,
+    /// 一緒に書いたタイミングデータのスクリプト
+    pub timing: Vec<PathBuf>,
 }
 
 pub struct Job {
@@ -111,13 +123,19 @@ pub struct Job {
     pub file: Option<File>,
     pub width: u32,
     pub height: u32,
-    /// 連番PNGの色深度(8か16)
+    /// 1チャンネルのビット数(8・16・32)
     pub depth: u8,
+    /// EXR に書く見出し(fps と、値がリニアかどうか)
+    pub fps: [u32; 2],
+    pub linear: bool,
+    pub timing: Option<crate::timing::Scripts>,
     pub total: u64,
     pub loudness_target: Option<LoudnessTarget>,
     pub loudness: Option<crate::audio::Normalized>,
     pub shared: Option<(usize, usize)>,
     pub pending: Arc<AtomicUsize>,
+    /// 連番の変換か書き込みで最初に起きたエラー(ディスクの空きがないなど)
+    pub write_error: Arc<Mutex<Option<String>>>,
     pub started: Instant,
     /// frames・sheet で受け取った画像
     pub images: Vec<(i64, Vec<u8>)>,
@@ -176,18 +194,32 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
     if opt.format == "mp4" && (width % 2 != 0 || height % 2 != 0) {
         return Err("MP4の width・height は偶数にする".into());
     }
-    let depth = opt.depth.unwrap_or(8);
-    if depth != 8 && depth != 16 {
-        return Err("depth は 8 か 16".into());
+    let exr = opt.format == "exr";
+    let depth = opt.depth.unwrap_or(if exr { 16 } else { 8 });
+    if exr && depth != 16 && depth != 32 {
+        return Err("EXR の depth は 16 か 32".into());
     }
-    if depth == 16 && opt.format != "png" && opt.format != "prores" {
+    if !exr && depth != 8 && depth != 16 {
+        return Err("depth は 8 か 16(32 は EXR だけ)".into());
+    }
+    let transfer = opt.transfer.clone().unwrap_or_else(|| "linear".into());
+    if !["linear", "srgb"].contains(&transfer.as_str()) {
+        return Err("transfer は linear か srgb".into());
+    }
+    if opt.transfer.is_some() && !exr {
+        return Err("transfer を選べるのは EXR だけ".into());
+    }
+    if depth == 16 && !exr && opt.format != "png" && opt.format != "prores" {
         return Err("16bit は連番PNGと ProRes だけ".into());
     }
-    let alpha = opt.alpha.clone().unwrap_or_else(|| "straight".into());
+    let alpha = opt.alpha.clone().unwrap_or_else(|| if exr { "premultiplied" } else { "straight" }.into());
     if !["straight", "premultiplied", "none"].contains(&alpha.as_str()) {
         return Err("alpha は straight・premultiplied・none のどれか".into());
     }
-    if alpha != "straight" && opt.format != "png" && !(opt.format == "prores" && alpha == "none") {
+    if exr && alpha == "straight" {
+        return Err("EXR の alpha は premultiplied か none(ストレートは EXR の決まりに合わない)".into());
+    }
+    if alpha != "straight" && opt.format != "png" && !exr && !(opt.format == "prores" && alpha == "none") {
         return Err("alpha を選べるのは連番PNG(ProRes はストレートかなし。MP4はアルファを持たない)".into());
     }
     if let Some(m) = opt.motion_blur {
@@ -199,7 +231,7 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
         return Err("loudness はMP4と ProRes だけ(音声を持つ形式)".into());
     }
     // 同じ秒に同じ作品を書き出すと名前がぶつかるので、あれば番号を付ける(上書きしない)
-    let taken = |b: &str| ["", ".mp4", ".part", ".mp4.part", ".mov", ".mov.part"].iter().any(|ext| renders.join(format!("{b}{ext}")).exists());
+    let taken = |b: &str| ["", ".mp4", ".part", ".mp4.part", ".mov", ".mov.part", "_ae.jsx", "_blender.py"].iter().any(|ext| renders.join(format!("{b}{ext}")).exists());
     if taken(&base) {
         let mut n = 2;
         while taken(&format!("{base}-{n}")) {
@@ -215,7 +247,7 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
             (out, part, Some(f))
         }
         "prores" => (renders.join(format!("{base}.mov")), renders.join(format!("{base}.mov.part")), None),
-        "png" => {
+        "png" | "exr" => {
             let out = renders.join(&base);
             let part = renders.join(format!("{base}.part"));
             std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
@@ -225,7 +257,19 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
         "frames" | "sheet" => (PathBuf::new(), PathBuf::new(), None),
         f => return Err(format!("未対応の形式 {f}")),
     };
-    let mut extra_q = String::new();
+    let timing = if opt.timing && FILE_FORMATS.contains(&opt.format.as_str()) {
+        let sequence = opt.format == "png" || exr;
+        let name = out.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let footage = crate::timing::Footage {
+            path: if sequence { format!("{name}/frame_{from:06}.{}", opt.format) } else { name },
+            sequence,
+            alpha: if opt.format == "mp4" { "none".into() } else { alpha.clone() },
+        };
+        Some(crate::timing::scripts(&dir, &opt.work, &p, from, to, (width, height), Some(footage))?)
+    } else {
+        None
+    };
+    let mut extra_q = if exr { format!("&transfer={transfer}") } else { String::new() };
     if opt.format == "frames" {
         let fr = opt.frames.clone().unwrap_or_default();
         if fr.is_empty() || fr.len() > 64 {
@@ -298,11 +342,15 @@ pub fn start(core: &Arc<Core>, opt: ExportOptions) -> Result<Value, String> {
             width,
             height,
             depth,
+            fps: p.fps,
+            linear: transfer == "linear",
+            timing,
             total: to - from,
             loudness_target: opt.loudness,
             loudness,
             shared: None,
             pending: Arc::new(AtomicUsize::new(0)),
+            write_error: Arc::new(Mutex::new(None)),
             started: Instant::now(),
             images: vec![],
             waiters: vec![],
@@ -329,7 +377,7 @@ pub fn post_buffer(core: &Arc<Core>, id: &str) -> Result<(), String> {
     let (label, size, w, h) = {
         let jobs = core.jobs.lock().unwrap();
         let j = jobs.get(id).ok_or("no job")?;
-        (j.label.clone(), j.width as usize * j.height as usize * if j.depth == 16 { 8 } else { 4 }, j.width, j.height)
+        (j.label.clone(), j.width as usize * j.height as usize * j.depth as usize / 2, j.width, j.height)
     };
     let wv = core.app.get_webview(&label).ok_or("no export webview")?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -356,7 +404,12 @@ pub fn write(core: &Arc<Core>, id: &str, pos: u64, data: &[u8]) -> Result<(), St
     f.write_all(data).map_err(|e| e.to_string())
 }
 
-/// 共有メモリのフレームを写してからPNGへの変換を別スレッドで行う。写し終えた時点で応答するので、
+/// 同時に変換してよい連番のフレーム数。4K の EXR は1枚で百MBを超えるので、際限なく溜めない
+fn max_pending() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8)
+}
+
+/// 共有メモリのフレームを写してから、PNG・EXR への変換を別スレッドで行う。写し終えた時点で応答するので、
 /// ページはすぐ次のフレームを書ける。
 pub fn frame(core: &Arc<Core>, id: &str, index: u64) -> Result<(), String> {
     // ProRes: 順番どおりに届くので、そのまま ffmpeg へ流す(16bit はページがリトルエンディアンで書き、ffmpeg も rgba64le で受ける)
@@ -369,25 +422,70 @@ pub fn frame(core: &Arc<Core>, id: &str, index: u64) -> Result<(), String> {
             return j.encoder.as_mut().ok_or("ffmpeg が動いていない")?.write(frame);
         }
     }
-    let (ptr, size, w, h, depth, path, pending) = {
+    let (ptr, size, spec, path, pending, error) = {
         let jobs = core.jobs.lock().unwrap();
         let j = jobs.get(id).ok_or("no job")?;
         let (ptr, size) = j.shared.ok_or("no shared buffer")?;
-        (ptr, size, j.width, j.height, j.depth, j.part.join(format!("frame_{index:06}.png")), j.pending.clone())
+        let spec = FrameSpec { width: j.width, height: j.height, depth: j.depth, fps: j.fps, linear: j.linear };
+        (ptr, size, spec, j.part.join(format!("frame_{index:06}.{}", j.format)), j.pending.clone(), j.write_error.clone())
     };
+    while pending.load(Ordering::SeqCst) >= max_pending() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if let Some(e) = error.lock().unwrap().clone() {
+        return Err(e);
+    }
     let mut rgba = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) }.to_vec();
     pending.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
-        // 16bit: ページはリトルエンディアンで書く。PNGはビッグエンディアン
-        if depth == 16 {
-            for px in rgba.chunks_exact_mut(2) {
-                px.swap(0, 1);
+        let r = if path.extension().is_some_and(|e| e == "exr") {
+            write_exr(&path, &spec, &rgba)
+        } else {
+            // 16bit: ページはリトルエンディアンで書く。PNGはビッグエンディアン
+            if spec.depth == 16 {
+                for px in rgba.chunks_exact_mut(2) {
+                    px.swap(0, 1);
+                }
             }
+            write_png(&path, spec.width, spec.height, spec.depth, &rgba)
+        };
+        if let Err(e) = r {
+            error.lock().unwrap().get_or_insert(format!("フレーム {index} を書けない: {e}"));
         }
-        let _ = write_png(&path, w, h, depth, &rgba);
         pending.fetch_sub(1, Ordering::SeqCst);
     });
     Ok(())
+}
+
+struct FrameSpec {
+    width: u32,
+    height: u32,
+    depth: u8,
+    fps: [u32; 2],
+    linear: bool,
+}
+
+/// RGBA の浮動小数(depth 16 は半精度、32 は単精度。リトルエンディアン)を EXR にする。
+/// 圧縮は可逆の ZIP(16行単位)。読む側のソフトがどれも対応している
+fn write_exr(path: &Path, s: &FrameSpec, rgba: &[u8]) -> Result<(), String> {
+    use exr::prelude::*;
+    let channel = |i: usize| {
+        if s.depth == 32 {
+            FlatSamples::F32(rgba.chunks_exact(16).map(|p| f32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap())).collect())
+        } else {
+            FlatSamples::F16(rgba.chunks_exact(8).map(|p| f16::from_le_bytes([p[i * 2], p[i * 2 + 1]])).collect())
+        }
+    };
+    let channels = ["R", "G", "B", "A"].into_iter().enumerate().map(|(i, name)| AnyChannel::new(name, channel(i))).collect();
+    let mut attributes = LayerAttributes { software_name: Some("Sketchbench".into()), frames_per_second: Some((s.fps[0] as i32, s.fps[1])), ..Default::default() };
+    if !s.linear {
+        attributes.comments = Some("sRGB transfer (not linear)".into());
+    }
+    let encoding = Encoding { compression: Compression::ZIP16, blocks: Blocks::ScanLines, line_order: LineOrder::Increasing };
+    let mut image = Image::from_layer(Layer::new((s.width as usize, s.height as usize), attributes, encoding, AnyChannels::sort(channels)));
+    // BT.709(sRGB)の原色と D65
+    image.attributes.chromaticities = Some(exr::meta::attribute::Chromaticities { red: Vec2(0.64, 0.33), green: Vec2(0.3, 0.6), blue: Vec2(0.15, 0.06), white: Vec2(0.3127, 0.329) });
+    image.write().to_file(path).map_err(|e| e.to_string())
 }
 
 fn write_png(path: &Path, w: u32, h: u32, depth: u8, rgba: &[u8]) -> Result<(), String> {
@@ -397,7 +495,8 @@ fn write_png(path: &Path, w: u32, h: u32, depth: u8, rgba: &[u8]) -> Result<(), 
     enc.set_depth(if depth == 16 { png::BitDepth::Sixteen } else { png::BitDepth::Eight });
     enc.set_compression(png::Compression::Fast);
     let mut wr = enc.write_header().map_err(|e| e.to_string())?;
-    wr.write_image_data(rgba).map_err(|e| e.to_string())
+    wr.write_image_data(rgba).map_err(|e| e.to_string())?;
+    wr.finish().map_err(|e| e.to_string())
 }
 
 /// 書き出しのミックスに、指定があればラウドネスの正規化をかける(書き出しのページが音声を取りに来たとき)
@@ -453,14 +552,25 @@ pub fn finish(core: &Arc<Core>, id: &str, ok: bool, message: &str) {
         let _ = std::fs::remove_file(f);
     }
     let in_memory = j.format == "frames" || j.format == "sheet";
+    let write_error = j.write_error.lock().unwrap().take();
+    let mut timing = vec![];
     let result = if !ok {
         Err(message.to_string())
+    } else if let Some(e) = write_error {
+        Err(e)
     } else if let Err(e) = enc_result {
         Err(e)
     } else if in_memory {
         Ok(())
     } else {
-        std::fs::rename(&j.part, &j.out).map_err(|e| e.to_string())
+        std::fs::rename(&j.part, &j.out).map_err(|e| e.to_string()).and_then(|_| {
+            // 連番はフォルダなので名前がそのまま、動画は拡張子を除いたもの
+            let base = if j.out.is_dir() { j.out.file_name() } else { j.out.file_stem() }.unwrap_or_default().to_string_lossy().to_string();
+            if let (Some(t), Some(dir)) = (&j.timing, j.out.parent()) {
+                timing = t.write(dir, &base)?;
+            }
+            Ok(())
+        })
     };
     if let Some(w) = core.app.get_webview(&j.label) {
         let key = j.id.clone();
@@ -479,6 +589,7 @@ pub fn finish(core: &Arc<Core>, id: &str, ok: bool, message: &str) {
         elapsed: el,
         label: j.label.clone(),
         loudness: j.loudness,
+        timing,
     };
     for w in j.waiters.drain(..) {
         let _ = w.send(outcome.clone());

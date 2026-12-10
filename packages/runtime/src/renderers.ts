@@ -4,6 +4,7 @@
 import { advanceTo, now } from "./clock.js";
 import { createHtml } from "./html.js";
 import { createHydra } from "./hydra.js";
+import { deepen } from "./precision.js";
 import { IsfProgram, type FeedbackProg } from "./isf.js";
 
 /** 描くフレームの時刻(自分で時刻を進めるレンダラーに渡す) */
@@ -43,6 +44,7 @@ export async function createRenderer(kind: string, w: number, h: number, host: H
     case "webgl": {
       const canvas = makeCanvas(w, h);
       const g = canvas.getContext("webgl2", { preserveDrawingBuffer: true, premultipliedAlpha: true, antialias: true })!;
+      deepen(g);
       return {
         kind, canvas, g,
         async frame(draw) { await draw(); },
@@ -116,6 +118,7 @@ export { isfInputs, hexToRgba, type IsfInput } from "./isf.js";
 export function createIsf(source: string, meta: any, w: number, h: number): Renderer & { persistent: boolean; prog: IsfProgram; setUniforms(v: Record<string, any>, time: number, delta: number, frame: number, inputs?: { layer(id: string): HTMLCanvasElement | null }): void } {
   const canvas = makeCanvas(w, h);
   const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true, premultipliedAlpha: false })!;
+  deepen(gl);
   const prog = new IsfProgram(gl, source, meta);
   let state = { values: {} as Record<string, any>, time: 0, delta: 0, frame: 0, images: {} as Record<string, HTMLCanvasElement | null> };
   const imageNames = prog.inputs.filter((i) => i.type === "image").map((i) => i.name);

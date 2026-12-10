@@ -354,7 +354,7 @@ fn export_route(c: &Arc<Core>, p: &str, req: &Request<Vec<u8>>) -> Response<Vec<
         "/export/ready" => {
             let fmt = c.jobs.lock().unwrap().get(&id).map(|j| j.format.clone());
             match fmt.as_deref() {
-                Some("png") | Some("prores") => export::post_buffer(c, &id),
+                Some("png") | Some("exr") | Some("prores") => export::post_buffer(c, &id),
                 Some(_) => Ok(()),
                 None => Err("no job".into()),
             }

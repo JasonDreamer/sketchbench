@@ -20,6 +20,7 @@ mod midi_live;
 mod player;
 mod queue;
 mod session;
+mod timing;
 mod lsp;
 mod assets_check;
 mod schema;
@@ -138,6 +139,14 @@ async fn reload_preview(app: AppHandle) -> CmdResult {
 #[tauri::command]
 async fn start_export(app: AppHandle, options: export::ExportOptions) -> CmdResult {
     export::start(&core(&app), options)
+}
+
+/// 映像は書き出さず、AE・Blender 用のタイミングデータのスクリプトだけを書く
+#[tauri::command]
+async fn export_timing(app: AppHandle, from: Option<u64>, to: Option<u64>) -> CmdResult {
+    let c = core(&app);
+    let work = c.work.lock().unwrap().clone().ok_or("作品を開いていない")?;
+    Ok(json!({ "files": timing::export(&c.ws, &work, from, to)? }))
 }
 
 /// 開いている作品のフレームを書き出し用のWebViewで描き、PNG(base64)で返す(ループの継ぎ目の確認など)
@@ -453,6 +462,7 @@ fn main() {
             set_preview_hidden,
             reload_preview,
             start_export,
+            export_timing,
             queue_add,
             queue_list,
             queue_cancel,

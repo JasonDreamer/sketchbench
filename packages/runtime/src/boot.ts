@@ -5,6 +5,7 @@ import { install as installRandom } from "./rand.js";
 import { errorText, label, listen, log, mode, post, query, setPhase, work } from "./bridge.js";
 import { Engine } from "./engine.js";
 import type { AlphaMode } from "./compositor.js";
+import { setDeep } from "./precision.js";
 
 installRandom();
 onError((e) => log("error", `タイマー/rAFのコールバックで例外: ${errorText(e)}`));
@@ -141,7 +142,9 @@ async function exportJob() {
     setPhase("setup");
     const ow = Number(query.get("w") ?? 0), oh = Number(query.get("h") ?? 0);
     if (ow > 0 && oh > 0) engine.sizeOverride = { width: ow, height: oh };
-    const depth = (Number(query.get("depth") ?? 8) === 16 ? 16 : 8) as 8 | 16;
+    const depth = Number(query.get("depth") ?? 8) as 8 | 16 | 32;
+    const exr = format === "exr" ? ((query.get("transfer") ?? "linear") as "linear" | "srgb") : undefined;
+    setDeep(depth > 8);
     const alpha = (query.get("alpha") ?? "straight") as AlphaMode;
     const mbs = Number(query.get("mbs") ?? 1);
     const blur = mbs > 1 ? { samples: mbs, shutter: Number(query.get("mbsh") ?? 0.5) } : undefined;
@@ -201,7 +204,7 @@ async function exportJob() {
     }
 
     let sharedView: Uint8Array | null = null;
-    if (format === "png" || format === "prores") {
+    if (format === "png" || format === "exr" || format === "prores") {
       const got = new Promise<ArrayBuffer>((resolve) => {
         (window as any).chrome.webview.addEventListener("sharedbufferreceived", (e: any) => resolve(e.getBuffer()), { once: true });
       });
@@ -288,7 +291,7 @@ async function exportJob() {
           }
         }
       } else {
-        engine.readPixels(sharedView!, { depth, alpha });
+        engine.readPixels(sharedView!, { depth, alpha, exr });
         const r = await post(`/export/frame?job=${job}&i=${f}`);
         if (!r.ok) throw new Error(`フレーム送信失敗: ${await r.text()}`);
       }

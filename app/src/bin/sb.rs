@@ -1,6 +1,7 @@
 //! sb: Sketchbench のCLI。
 //!   sb mcp                       標準入出力のMCPサーバーとして動く(アプリの名前付きパイプへ中継する)
-//!   sb render <作品> [--format mp4|png] [--from <フレーム>] [--to <フレーム>]
+//!   sb render <作品> [--format mp4|png|exr|prores] [--from <フレーム>] [--to <フレーム>] [--depth 8|16|32] [--transfer linear|srgb] [--timing]
+//!   sb timing <作品> [--from <フレーム>] [--to <フレーム>]   AE・Blender 用のタイミングデータだけを書く
 //! アプリが起動していなければ、ウィンドウを出さずに起動する(--background)。
 //! 描画エンジンはアプリだけが持ち、CLIは依頼を送るだけ。
 
@@ -111,25 +112,33 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
-const USAGE: &str = "使い方:\n  sb mcp\n  sb render <作品> [--format mp4|png] [--from <フレーム>] [--to <フレーム>]";
+const USAGE: &str = "使い方:\n  sb mcp\n  sb render <作品> [--format mp4|png|exr|prores] [--from <フレーム>] [--to <フレーム>] [--depth 8|16|32] [--transfer linear|srgb] [--timing]\n  sb timing <作品> [--from <フレーム>] [--to <フレーム>]";
 
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("mcp") => mcp().await,
-        Some("render") => {
+        Some(cmd @ ("render" | "timing")) => {
             let Some(work) = args.get(1).cloned() else {
                 eprintln!("{USAGE}");
                 std::process::exit(2);
             };
-            let mut a = json!({ "work": work, "format": arg(&args, "--format").unwrap_or_else(|| "mp4".into()) });
-            for k in ["from", "to"] {
-                if let Some(v) = arg(&args, &format!("--{k}")).and_then(|s| s.parse::<u64>().ok()) {
-                    a[k] = json!(v);
+            let render = cmd == "render";
+            let mut a = json!({ "work": work });
+            if render {
+                a["format"] = json!(arg(&args, "--format").unwrap_or_else(|| "mp4".into()));
+                a["timing"] = json!(args.iter().any(|x| x == "--timing"));
+                if let Some(v) = arg(&args, "--transfer") {
+                    a["transfer"] = json!(v);
                 }
             }
-            match call_tool("export", a).await {
+            for k in if render { &["from", "to", "depth"][..] } else { &["from", "to"] } {
+                if let Some(v) = arg(&args, &format!("--{k}")).and_then(|s| s.parse::<u64>().ok()) {
+                    a[*k] = json!(v);
+                }
+            }
+            match call_tool(if render { "export" } else { "export_timing" }, a).await {
                 Ok(res) => {
                     let text = res["content"][0]["text"].as_str().unwrap_or("").to_string();
                     if res["isError"] == true {

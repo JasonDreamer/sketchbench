@@ -324,7 +324,8 @@ Sketchbench のMCPサーバー(`sketchbench`)につながっていれば、人�
 | `render_frames` / `render_contact_sheet` | 描いた画像を返す(長辺1024pxのJPEG) |
 | `get_diagnostics` / `inspect_asset` | 診断、素材の中身(音声のBPM・ビート、MIDIのノートなど) |
 | `set_params` / `set_keyframes` / `update_layer` / `set_layers` / `set_event_map` / `get_tracks` / `set_clips` | project.json を変える(直接書かずにこれを使う)。`set_keyframes` は params・クリップのフィールド・合成の値(`property`)のキーを丸ごと置き換え、`update_layer` はレイヤー1つの設定を部分的に変える |
-| `export` | MP4(音声付き)、連番PNG、ProRes 4444(`format: "prores"`。アルファ付きの MOV、音声は PCM。AE などでの重ね合わせ用)で書き出し、終わるまで待つ。大きさ(`width`・`height`)、連番PNGの `depth`(8・16)と `alpha`(straight・premultiplied・none)、`motionBlur`(`{ samples, shutter }`、pure のスケッチだけ)、MP4の `loudness`(`{ lufs: -14 }` など。トゥルーピークは -1 dBTP に抑える)、ファイル名に付ける `name` を指定できる |
+| `export` | MP4(音声付き)、連番PNG、連番EXR(`format: "exr"`)、ProRes 4444(`format: "prores"`。アルファ付きの MOV、音声は PCM。AE などでの重ね合わせ用)で書き出し、終わるまで待つ。大きさ(`width`・`height`)、`depth`(連番PNG・ProRes は 8・16、EXR は 16・32)、連番PNGの `alpha`(straight・premultiplied・none)、EXR の `transfer`(linear・srgb)、`timing`(AE・Blender 用のタイミングデータも書く)、`motionBlur`(`{ samples, shutter }`、pure のスケッチだけ)、MP4・ProRes の `loudness`(`{ lufs: -14 }` など。トゥルーピークは -1 dBTP に抑える)、ファイル名に付ける `name` を指定できる |
+| `export_timing` | 映像は書き出さず、AE・Blender 用のタイミングデータだけを書く |
 | `queue_add` / `queue_list` / `queue_cancel` | レンダーキュー。`export` と同じ仕様を配列で積み、登録順に1つずつ書き出す(16:9 と 9:16 などをまとめて)。積んだらすぐ返るので、`queue_list` で状態を見る |
 | `list_history` / `restore_history` | 履歴(git)の一覧と巻き戻し(その作品だけ) |
 | `set_project` / `set_timing` / `set_audio` | 作品の大きさ・fps・尺、BPMと拍0とマーカー(区間)、音声トラック(作品の assets/ に置いたファイル) |
@@ -349,3 +350,12 @@ args = ["mcp"]
 ```
 
 書き出しはコマンドでもできます: `sb render <作品> --format mp4 --from 0 --to 300`
+
+## AE・Blender での仕上げ
+
+`export` の `timing: true` は、映像の隣に `<名前>_ae.jsx` と `<名前>_blender.py` を書きます。中身は `markers`、`bpm` の拍、`eventMap` のイベント、クリップトラックです。時刻は書き出した範囲の先頭が0で、イベントと拍は、スケッチが反応する最初のフレームに置きます。
+
+- AE: ファイル > スクリプト > スクリプトファイルの実行 で `.jsx` を選びます。開いているコンポジション(なければ新しく作る)に、映像と、マーカー付きのヌル `SB <名前>` が入ります。拍とイベントのヌルはスライダー `hit`(起きた瞬間に強さ0〜1、0.25秒で0)と `count`(それまでの回数)を持ち、`thisComp.layer("SB beat").effect("hit")("Slider")` のようにエクスプレッションで使えます
+- Blender: テキストエディタで `.py` を開いて実行します。マーカーとクリップはタイムラインのマーカーに、拍とイベントはエンプティ `SB <名前>` のプロパティ `hit`・`count` のキーフレームになります。シーンの fps・解像度・範囲も作品に合わせます(合わせたくなければ、先頭の `MATCH_SCENE` を `False` にする)
+
+EXR は、sRGB の値をリニアに直し、プリマルチプライドアルファで書きます。1を超える明るさも残ります。カラーマネジメントを使わない AE で読むときは `transfer: "srgb"` にすると、作品と同じ明るさになります。16bit 以上の書き出しでは、`shader` と `webgl` のレイヤーとエフェクトも16bit浮動小数で描きます。`canvas2d`・`p5`・`hydra`・`html` のレイヤーは8bitです。

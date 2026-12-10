@@ -8,7 +8,7 @@ type Size = { key: string; label: string; w: number; h: number };
 export type QueueItem = {
   id: string;
   state: "waiting" | "running" | "done" | "failed" | "canceled";
-  options: { work: string; format: string; width?: number; height?: number; name?: string; from?: number; to?: number; depth?: number; motionBlur?: { samples: number } };
+  options: { work: string; format: string; width?: number; height?: number; name?: string; from?: number; to?: number; depth?: number; timing?: boolean; motionBlur?: { samples: number } };
   job?: string;
   done: number;
   total: number;
@@ -26,7 +26,14 @@ const PRESETS: Omit<Size, "key">[] = [
 ];
 
 export function ExportForm(props: { work: string; project: ProjectLike; close: () => void; added: (n: number) => void; fail: (e: unknown) => void }) {
-  const [format, setFormat] = createSignal<"mp4" | "png">("mp4");
+  const [format, setFormat] = createSignal<"mp4" | "png" | "exr" | "prores" | "timing">("mp4");
+  // 終わりのないマーカーは、次のマーカーか尺の終わりまで(ランタイムの section と同じ)
+  const markerEnd = (i: number) => {
+    const ms = p().markers ?? [];
+    return ms[i].end ?? Math.min(p().duration, ...ms.filter((m) => m.start > ms[i].start).map((m) => m.start));
+  };
+  const sequence = () => format() === "png" || format() === "exr";
+  const sound = () => format() === "mp4" || format() === "prores";
   const [loud, setLoud] = createSignal<{ lufs?: number; truePeakDb?: number; audio?: boolean } | null>(null);
   const p = () => props.project;
   const own = (): Size => ({ key: "own", label: "作品の設定", w: p().width ?? 1920, h: p().height ?? 1080 });
@@ -45,10 +52,20 @@ export function ExportForm(props: { work: string; project: ProjectLike; close: (
     } else if (range.startsWith("m:")) {
       const m = (p().markers ?? [])[Number(range.slice(2))];
       from = m.start;
-      to = m.end ?? p().duration;
+      to = markerEnd(Number(range.slice(2)));
     } else if (range === "custom") {
       from = Number(fd.get("from"));
       to = Number(fd.get("to"));
+    }
+    if (format() === "timing") {
+      try {
+        const r = await invoke<{ files: string[] }>("export_timing", { from, to });
+        await invoke("reveal", { path: r.files[0] });
+        props.close();
+      } catch (e) {
+        props.fail(e);
+      }
+      return;
     }
     // 大きさ(選んだ数だけ積む)
     const picked: { w: number; h: number; name?: string }[] = sizes().filter((s) => fd.get(`size-${s.key}`)).map((s) => ({ w: s.w, h: s.h, name: s.key === "own" ? undefined : s.key }));
@@ -67,8 +84,10 @@ export function ExportForm(props: { work: string; project: ProjectLike; close: (
       height: s.h,
       name: picked.length > 1 ? s.name ?? `${s.w}x${s.h}` : s.name,
       motionBlur,
-      ...(format() === "png" ? { depth: Number(fd.get("depth")), alpha: String(fd.get("alpha")) } : {}),
-      ...(format() === "mp4" && lufs ? { loudness: { lufs, truePeak: -1 } } : {}),
+      timing: !!fd.get("timing"),
+      ...(sequence() ? { depth: Number(fd.get("depth")), alpha: String(fd.get("alpha")) } : {}),
+      ...(format() === "exr" ? { transfer: String(fd.get("transfer")) } : {}),
+      ...(sound() && lufs ? { loudness: { lufs, truePeak: -1 } } : {}),
     }));
     try {
       await invoke("queue_add", { items });
@@ -86,12 +105,15 @@ export function ExportForm(props: { work: string; project: ProjectLike; close: (
         <legend>形式</legend>
         <label><input type="radio" name="format" checked={format() === "mp4"} onChange={() => setFormat("mp4")} /> MP4(H.264、音声付き)</label>
         <label><input type="radio" name="format" checked={format() === "png"} onChange={() => setFormat("png")} /> 連番PNG(アルファ付き)</label>
+        <label><input type="radio" name="format" checked={format() === "exr"} onChange={() => setFormat("exr")} /> 連番EXR(アルファ付き、浮動小数)</label>
+        <label><input type="radio" name="format" checked={format() === "prores"} onChange={() => setFormat("prores")} /> ProRes 4444(アルファ・音声付き)</label>
+        <label><input type="radio" name="format" checked={format() === "timing"} onChange={() => setFormat("timing")} /> AE・Blender 用のタイミングデータだけ</label>
       </fieldset>
       <label>範囲
         <select name="range">
           <option value="all">全体(0〜{p().duration} f)</option>
           <Show when={p().loop}>{(l) => <option value="loop" selected>ループ範囲({l().start}〜{l().end} f)</option>}</Show>
-          <For each={p().markers ?? []}>{(m, i) => <option value={`m:${i()}`}>マーカー {m.name}({m.start}〜{m.end ?? p().duration} f)</option>}</For>
+          <For each={p().markers ?? []}>{(m, i) => <option value={`m:${i()}`}>マーカー {m.name}({m.start}〜{markerEnd(i())} f)</option>}</For>
           <option value="custom">指定する</option>
         </select>
       </label>
@@ -100,6 +122,10 @@ export function ExportForm(props: { work: string; project: ProjectLike; close: (
         <label>終了 <input type="number" name="to" min="1" value={p().duration} /></label>
         <span class="hint">(「指定する」のとき)</span>
       </div>
+      <Show when={format() === "timing"}>
+        <p class="hint">マーカー・拍・イベント・クリップを、AE 用のスクリプト(.jsx)と Blender 用のスクリプト(.py)にします。</p>
+      </Show>
+      <Show when={format() !== "timing"}>
       <fieldset>
         <legend>大きさ(複数選ぶと、その数だけキューに積む)</legend>
         <For each={sizes()}>
@@ -110,6 +136,26 @@ export function ExportForm(props: { work: string; project: ProjectLike; close: (
           <label>× <input type="number" name="ch" min="16" placeholder="高さ" /></label>
         </div>
       </fieldset>
+      <Show when={format() === "exr"}>
+        <div class="row">
+          <label>色深度
+            <select name="depth"><option value="16">16bit(半精度)</option><option value="32">32bit</option></select>
+          </label>
+          <label>アルファ
+            <select name="alpha">
+              <option value="premultiplied">プリマルチプライド</option>
+              <option value="none">なし(黒の上に重ねる)</option>
+            </select>
+          </label>
+          <label>値
+            <select name="transfer">
+              <option value="linear">リニア</option>
+              <option value="srgb">sRGB のまま</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">Blender、DaVinci、カラーマネジメントを使う AE ではリニアを選びます。カラーマネジメントを使わない AE では「sRGB のまま」にすると、作品と同じ明るさで読み込めます。</p>
+      </Show>
       <Show when={format() === "png"}>
         <div class="row">
           <label>色深度
@@ -131,7 +177,7 @@ export function ExportForm(props: { work: string; project: ProjectLike; close: (
         <label>シャッター角 <input type="number" name="shutter" min="1" max="360" value="180" /> 度</label>
       </div>
       <p class="hint">モーションブラーは mode: "pure" のスケッチだけにかかります。サンプル数の分だけ書き出しが遅くなります。</p>
-      <Show when={format() === "mp4"}>
+      <Show when={sound()}>
         <label>音量
           <select name="lufs">
             <option value="0">そのまま</option>
@@ -146,9 +192,11 @@ export function ExportForm(props: { work: string; project: ProjectLike; close: (
           </Show>
         </p>
       </Show>
+      <label class="check"><input type="checkbox" name="timing" /> AE・Blender 用のタイミングデータも書き出す</label>
+      </Show>
       <div class="actions">
         <button type="button" onClick={props.close}>やめる</button>
-        <button type="submit">キューに追加</button>
+        <button type="submit">{format() === "timing" ? "書き出す" : "キューに追加"}</button>
       </div>
     </form>
   );
@@ -170,7 +218,8 @@ export function QueueList(props: { items: QueueItem[]; progress: Record<string, 
                   <div>
                     <b>{it.options.work}</b> {it.options.format.toUpperCase()} {size(it)}
                     {it.options.name ? ` (${it.options.name})` : ""}
-                    {it.options.depth === 16 ? " 16bit" : ""}
+                    {it.options.depth && it.options.depth > 8 ? ` ${it.options.depth}bit` : ""}
+                    {it.options.timing ? " + タイミング" : ""}
                     {it.options.motionBlur ? ` ブラー${it.options.motionBlur.samples}` : ""}
                   </div>
                   <div class="hint">

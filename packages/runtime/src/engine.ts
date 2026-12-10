@@ -8,7 +8,7 @@ import { createIsf, createRenderer, type Renderer } from "./renderers.js";
 import { loadAudio } from "./audio.js";
 import { makeTracks } from "./tracks.js";
 import { evaluate } from "./keyframes.js";
-import { Compositor, type AlphaMode } from "./compositor.js";
+import { Compositor, type ReadOptions } from "./compositor.js";
 import { FrameCache, hashText } from "./cache.js";
 import { loadGlyphFont } from "./text.js";
 import { loadVideo } from "./video.js";
@@ -535,7 +535,7 @@ export class Engine {
   }
 
   /** 合成結果を上の行から読む(compositor.ts の readPixels) */
-  readPixels(into?: Uint8Array, opts?: { depth?: 8 | 16; alpha?: AlphaMode }) {
+  readPixels(into?: Uint8Array, opts?: ReadOptions) {
     return this.comp!.readPixels(into, opts);
   }
 

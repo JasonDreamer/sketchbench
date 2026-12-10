@@ -48,6 +48,7 @@ tauri-plugin-single-instance = "2"
 ebur128 = "0.1.11"
 tauri-plugin-dialog = "2"
 ffmpeg-sidecar = { version = "2.7.1", default-features = false }
+exr = "1.74"
 
 [profile.dev]
 opt-level = 1

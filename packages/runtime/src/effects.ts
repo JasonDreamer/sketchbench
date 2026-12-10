@@ -2,6 +2,7 @@
 // 合成器と同じ WebGL コンテキストで動かし、結果をテクスチャのまま合成器へ渡す(別のコンテキストの canvas を写すと、
 // 最初の1回だけ前の内容が写ることがあり、描く順番で結果が変わった)。
 // ISF は左下が原点でストレートアルファ、合成器は上の行から並ぶプリマルチプライドアルファなので、最後に上下を返してアルファを掛ける。
+import { isDeep } from "./precision.js";
 import { IsfProgram, isfInputs, type GlImage } from "./isf.js";
 
 /** ISF の入力型を params の型へ(キーフレームの補間に使う) */
@@ -84,7 +85,8 @@ export class FxRunner {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    if (isDeep()) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     return tex;
   }
 

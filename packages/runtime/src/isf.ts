@@ -3,6 +3,8 @@
 // IMG_PIXEL・IMG_NORM_PIXEL・IMG_THIS_PIXEL・IMG_THIS_NORM_PIXEL・IMG_SIZE。audio・audioFFT の入力と IMPORTED はまだ。
 // 座標は GL と同じく左下が原点。画像の入力は上下を返して上げ、左下原点で読めるようにする。
 
+import { isDeep, uploadSource } from "./precision.js";
+
 export interface IsfInput { name: string; type: string; default?: any; min?: any; max?: any }
 
 /** isfクレートが出したメタデータの入力を、名前と型だけの形にそろえる */
@@ -69,6 +71,18 @@ export interface FeedbackProg {
   reset(): void;
 }
 
+// 浮動小数の canvas へ書くときも、8bit のときと同じ範囲に揃える(アルファは0〜1、負の値とNaNは0)。1を超える色は残す
+const DEEP_MAIN = `
+#undef main
+uniform int SB_CLAMP;
+void main() {
+  sb_main();
+  if (SB_CLAMP == 1) {
+    vec4 c = mix(sb_FragColor, vec4(0.0), isnan(sb_FragColor));
+    sb_FragColor = vec4(clamp(c.rgb, 0.0, 65504.0), clamp(c.a, 0.0, 1.0));
+  }
+}`;
+
 export class IsfProgram implements FeedbackProg {
   readonly inputs: IsfInput[];
   readonly passes: PassDecl[];
@@ -113,7 +127,7 @@ in vec2 isf_FragNormCoord;
 out vec4 sb_FragColor;
 #define gl_FragColor sb_FragColor
 #define texture2D texture
-${body}`;
+${isDeep() ? `#define main sb_main\n${body}\n${DEEP_MAIN}` : body}`;
     const sh = (type: number, src: string) => {
       const s = gl.createShader(type)!;
       gl.shaderSource(s, src);
@@ -272,7 +286,7 @@ ${body}`;
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src as TexImageSource);
+        uploadSource(gl, src as TexImageSource);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         w = (src as any).width ?? (src as any).displayWidth ?? 1;
         h = (src as any).height ?? (src as any).displayHeight ?? 1;
@@ -293,6 +307,7 @@ ${body}`;
       unit = 0;
       for (const [n, t, iw, ih] of images) bindImage(n, t, iw, ih);
       gl.uniform1i(this.u("PASSINDEX"), k);
+      gl.uniform1i(this.u("SB_CLAMP"), writing?.float ? 0 : 1);
       // 名前付きのバッファを読めるようにする(PERSISTENT は今の内容を読み、もう一方に書く)。
       // PERSISTENT でないバッファは、自分に書くパスの間は結ばない(読み書きが同じだとフィードバックループになる)
       for (const t of this.targets.values()) bindImage(t.name, writing === t && !t.persistent ? null : t.tex[t.cur], t.w, t.h);

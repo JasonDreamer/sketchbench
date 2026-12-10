@@ -44,8 +44,8 @@ pub fn add(core: &Arc<Core>, items: Vec<ExportOptions>) -> Result<Vec<String>, S
         return Err("書き出しの指定が空".into());
     }
     for o in &items {
-        if o.format != "mp4" && o.format != "png" && o.format != "prores" {
-            return Err(format!("キューに積めるのは mp4・png・prores(指定は {})", o.format));
+        if !export::FILE_FORMATS.contains(&o.format.as_str()) {
+            return Err(format!("キューに積めるのは {}(指定は {})", export::FILE_FORMATS.join("・"), o.format));
         }
         crate::workspace::work_dir(&core.ws, &o.work).ok_or(format!("作品 {} がない", o.work))?;
     }
