@@ -152,6 +152,13 @@ async function exportJob() {
     setPhase("ready");
     const { width, height, fps } = engine.project;
     const frameDur = fps[1] / fps[0];
+    // 出力のフレームレートを下げるときは、その時刻のフレームだけを描く
+    const resample = query.has("fpsn");
+    const outFps = resample ? [Number(query.get("fpsn")), Number(query.get("fpsd"))] : fps;
+    const outDur = outFps[1] / outFps[0];
+    const step = outDur / frameDur;
+    // シャッターは出力の1フレームに対する割合なので、作品のフレームの長さに直す
+    if (blur) blur.shutter *= step;
 
     // frames・sheet: 描いたフレームをJPEGで返す(MCPの render_frames と render_contact_sheet)
     if (format === "frames" || format === "sheet") {
@@ -204,7 +211,9 @@ async function exportJob() {
     }
 
     let sharedView: Uint8Array | null = null;
-    if (format === "png" || format === "exr" || format === "prores") {
+    // raw: フレームを共有メモリで Rust コアへ渡す形式。page: ここで MP4 を作る
+    const route = query.get("route");
+    if (route === "raw") {
       const got = new Promise<ArrayBuffer>((resolve) => {
         (window as any).chrome.webview.addEventListener("sharedbufferreceived", (e: any) => resolve(e.getBuffer()), { once: true });
       });
@@ -223,14 +232,14 @@ async function exportJob() {
     let audioPcm: Float32Array | null = null;
     let audioSent = 0; // 送ったサンプル数(1チャンネルあたり)
     let mbAudioSample: any = null;
-    if (format === "mp4") {
+    if (route === "page") {
       await withRealTimers(async () => {
         const mb: any = await import("mediabunny");
-        const bitrate = Math.round(width * height * fps[0] / fps[1] * 0.2);
+        const bitrate = Number(query.get("bitrate"));
         let codec = "avc";
         if (!(await mb.canEncodeVideo("avc", { width, height, bitrate }))) {
           if (await mb.canEncodeVideo("av1", { width, height, bitrate })) codec = "av1";
-          else throw new Error(`${width}x${height} をH.264でもAV1でもエンコードできない(ffmpeg経由はフェーズ5)`);
+          else throw new Error(`${width}x${height} をH.264でもAV1でもエンコードできない(codec を h265 にするか、大きさを変える)`);
         }
         const writable = new WritableStream({
           async write(chunk: { data: Uint8Array<ArrayBuffer>; position: number }) {
@@ -240,8 +249,8 @@ async function exportJob() {
         });
         output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.StreamTarget(writable, { chunked: true }) });
         source = new mb.CanvasSource(engine.output, { codec, bitrate, keyFrameInterval: 2 });
-        output.addVideoTrack(source, { frameRate: fps[0] / fps[1] });
-        if (engine.hasAudio()) {
+        output.addVideoTrack(source, { frameRate: outFps[0] / outFps[1] });
+        if (engine.hasAudio() && query.get("audio") !== "0") {
           // 音量の正規化(指定があれば)はRustコアがジョブの設定でかける
           const r = await fetch(`/work/${encodeURIComponent(work)}/mixdown/${from}-${to}@${SR}?job=${job}`);
           if (!r.ok) throw new Error(`音声をミックスできない: ${await r.text()}`);
@@ -258,7 +267,9 @@ async function exportJob() {
     }
 
     // 描く順番(純粋スケッチの決定性の確認用)。MP4は常に順方向
-    const frames = Array.from({ length: to - from }, (_, i) => from + i);
+    const count = Math.max(1, Math.ceil((to - from) / step - 1e-9));
+    // i は出力の何枚目か、f は描く作品のフレーム
+    const frames = Array.from({ length: count }, (_, i) => ({ i, f: Math.min(to - 1, from + Math.floor(i * step + 1e-9)) }));
     const order = query.get("order") ?? "forward";
     if (order === "reverse") frames.reverse();
     if (order === "shuffle") {
@@ -272,17 +283,17 @@ async function exportJob() {
     let n = 0;
     // 内訳(ms): 描画と、エンコード・送信
     let tRender = 0, tOut = 0;
-    for (const f of frames) {
+    for (const { i, f } of frames) {
       const t0 = real.performanceNow();
       await engine.render(f, blur);
       const t1 = real.performanceNow();
       tRender += t1 - t0;
-      if (format === "mp4") {
-        await withRealTimers(() => source.add((f - from) * frameDur, frameDur));
+      if (route === "page") {
+        await withRealTimers(() => source.add(i * outDur, outDur));
         // 映像の進みに合わせて、1秒ぶんずつ音声を送る
         if (audioPcm) {
-          const until = Math.min(audioPcm.length / 2, Math.ceil((f - from + 1) * frameDur * SR));
-          while (audioSent < until && (until - audioSent >= SR || f === to - 1)) {
+          const until = Math.min(audioPcm.length / 2, Math.ceil((i + 1) * outDur * SR));
+          while (audioSent < until && (until - audioSent >= SR || i === count - 1)) {
             const n = Math.min(SR, audioPcm.length / 2 - audioSent);
             const data = audioPcm.slice(audioSent * 2, (audioSent + n) * 2);
             const ts = audioSent / SR;
@@ -292,7 +303,7 @@ async function exportJob() {
         }
       } else {
         engine.readPixels(sharedView!, { depth, alpha, exr });
-        const r = await post(`/export/frame?job=${job}&i=${f}`);
+        const r = await post(`/export/frame?job=${job}&i=${resample ? i : f}`);
         if (!r.ok) throw new Error(`フレーム送信失敗: ${await r.text()}`);
       }
       tOut += real.performanceNow() - t1;

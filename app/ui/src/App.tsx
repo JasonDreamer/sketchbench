@@ -747,7 +747,7 @@ export function App() {
       </dialog>
       <dialog ref={exportDialog}>
         <Show when={exportOpen() && work() && project()}>
-          <ExportForm work={work()!} project={project()!} close={() => exportDialog.close()} fail={fail}
+          <ExportForm work={work()!} project={project()!} frame={currentFrame} close={() => exportDialog.close()} fail={fail}
             added={(n) => setStatus(`キューに${n}件積んだ。「キュー」で進み具合を見られます`)} />
         </Show>
       </dialog>

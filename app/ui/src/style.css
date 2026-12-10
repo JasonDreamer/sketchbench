@@ -86,11 +86,13 @@ dialog form { display: grid; gap: 8px; min-width: 320px; }
 .history li { display: grid; grid-template-columns: 128px 1fr auto; gap: 10px; align-items: center; }
 .history .thumb { width: 128px; height: 72px; object-fit: cover; background: #000; border-radius: var(--radius); }
 .history .meta .hint { padding: 0; font-size: 12px; }
-.export-form { min-width: 460px; }
+.export-form { width: min(680px, 90vw); }
 .export-form h3, .queue h3 { margin: 0; font-size: 14px; }
-.export-form fieldset label, .export-form label.check { display: flex; gap: 6px; align-items: center; }
+.export-form label.check { display: flex; gap: 6px; align-items: center; }
 .export-form .row { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
 .export-form .row label { display: grid; gap: 4px; }
+.export-form .row label.check { display: flex; padding-bottom: 5px; }
+.export-form .sizes { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .export-form input[type="number"] { width: 7em; }
 .export-form .hint, .queue .hint { padding: 0; font-size: 12px; }
 .queue { display: grid; gap: 8px; min-width: 560px; max-height: 70vh; }

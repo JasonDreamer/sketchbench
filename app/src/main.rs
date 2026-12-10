@@ -11,6 +11,7 @@ mod diagnostics;
 mod edit;
 mod export;
 mod ffmpeg;
+mod formats;
 mod video;
 mod fx;
 mod history;

@@ -352,9 +352,9 @@ fn export_route(c: &Arc<Core>, p: &str, req: &Request<Vec<u8>>) -> Response<Vec<
     let id = query(req, "job").unwrap_or_default();
     let r = match p {
         "/export/ready" => {
-            let fmt = c.jobs.lock().unwrap().get(&id).map(|j| j.format.clone());
-            match fmt.as_deref() {
-                Some("png") | Some("exr") | Some("prores") => export::post_buffer(c, &id),
+            let route = c.jobs.lock().unwrap().get(&id).map(|j| j.plan.route);
+            match route {
+                Some(crate::formats::Route::Native | crate::formats::Route::Pipe) => export::post_buffer(c, &id),
                 Some(_) => Ok(()),
                 None => Err("no job".into()),
             }

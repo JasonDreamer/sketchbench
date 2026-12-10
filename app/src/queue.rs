@@ -12,6 +12,7 @@ use tauri::Emitter;
 use crate::audio::Normalized;
 use crate::core::Core;
 use crate::export::{self, ExportOptions};
+use crate::formats::FILE_FORMATS;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,10 +45,10 @@ pub fn add(core: &Arc<Core>, items: Vec<ExportOptions>) -> Result<Vec<String>, S
         return Err("書き出しの指定が空".into());
     }
     for o in &items {
-        if !export::FILE_FORMATS.contains(&o.format.as_str()) {
-            return Err(format!("キューに積めるのは {}(指定は {})", export::FILE_FORMATS.join("・"), o.format));
+        if !FILE_FORMATS.contains(&o.format.as_str()) {
+            return Err(format!("キューに積めるのは {}(指定は {})", FILE_FORMATS.join("・"), o.format));
         }
-        crate::workspace::work_dir(&core.ws, &o.work).ok_or(format!("作品 {} がない", o.work))?;
+        export::check(core, o)?;
     }
     let ids: Vec<String> = {
         let mut q = core.queue.lock().unwrap();
@@ -90,26 +91,15 @@ async fn run(core: Arc<Core>) {
         };
         // 書き出した版を履歴から辿れるよう、先にコミットする(MCPの export と同じ)
         crate::history::commit_work(&core, &opt.work, "書き出し前の状態", "Sketchbench");
-        let started = export::start(&core, opt);
-        let job = match started {
-            Ok(v) => v["id"].as_str().unwrap_or_default().to_string(),
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (job, total) = match export::start_with(&core, opt, Some(tx)) {
+            Ok(v) => (v["id"].as_str().unwrap_or_default().to_string(), v["total"].as_u64().unwrap_or(0)),
             Err(e) => {
                 update(&core, &qid, |i| {
                     i.state = "failed".into();
                     i.error = Some(e.clone());
                 });
                 continue;
-            }
-        };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let total = {
-            let mut jobs = core.jobs.lock().unwrap();
-            match jobs.get_mut(&job) {
-                Some(j) => {
-                    j.waiters.push(tx);
-                    j.total
-                }
-                None => 0,
             }
         };
         update(&core, &qid, |i| {

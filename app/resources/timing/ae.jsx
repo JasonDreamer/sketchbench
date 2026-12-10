@@ -46,7 +46,7 @@
     }
     var item = app.project.importFile(io);
     var src = item.mainSource;
-    if (D.footage.sequence) src.conformFrameRate = FPS;
+    if (D.footage.sequence) src.conformFrameRate = D.footage.fps[0] / D.footage.fps[1];
     if (src.hasAlpha) {
       if (D.footage.alpha === "straight") src.alphaMode = AlphaMode.STRAIGHT;
       else if (D.footage.alpha === "premultiplied") {

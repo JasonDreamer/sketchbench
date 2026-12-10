@@ -1,6 +1,6 @@
 //! sb: Sketchbench のCLI。
 //!   sb mcp                       標準入出力のMCPサーバーとして動く(アプリの名前付きパイプへ中継する)
-//!   sb render <作品> [--format mp4|png|exr|prores] [--from <フレーム>] [--to <フレーム>] [--depth 8|16|32] [--transfer linear|srgb] [--timing]
+//!   sb render <作品> [--format mp4] [--from <フレーム>] [--to <フレーム>] [--codec h265] [--quality max] …(MCP の export と同じ設定)
 //!   sb timing <作品> [--from <フレーム>] [--to <フレーム>]   AE・Blender 用のタイミングデータだけを書く
 //! アプリが起動していなければ、ウィンドウを出さずに起動する(--background)。
 //! 描画エンジンはアプリだけが持ち、CLIは依頼を送るだけ。
@@ -108,11 +108,45 @@ async fn call_tool(name: &str, args: Value) -> Result<Value, String> {
     Err("応答の前に接続が切れた".into())
 }
 
-fn arg(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
-}
+/// sb render の設定。名前は MCP の export の引数と同じ(間違った値はアプリが断る)
+const NUMBERS: [&str; 8] = ["from", "to", "width", "height", "depth", "bitrate", "fps", "scale"];
+const WORDS: [&str; 8] = ["format", "codec", "quality", "alpha", "transfer", "dither", "name", "order"];
+/// 値を取らない印。--no-audio・--no-repeat は、付けると false になる
+const SWITCHES: [(&str, &str, bool); 4] = [("--timing", "timing", true), ("--still", "still", true), ("--no-audio", "audio", false), ("--no-repeat", "repeat", false)];
 
-const USAGE: &str = "使い方:\n  sb mcp\n  sb render <作品> [--format mp4|png|exr|prores] [--from <フレーム>] [--to <フレーム>] [--depth 8|16|32] [--transfer linear|srgb] [--timing]\n  sb timing <作品> [--from <フレーム>] [--to <フレーム>]";
+const USAGE: &str = "使い方:
+  sb mcp
+  sb render <作品> [--format mp4|webm|prores|dnxhr|gif|webp|apng|png|jpeg|tiff|exr|wav|flac|mp3]
+            [--from <フレーム>] [--to <フレーム>] [--width <幅>] [--height <高さ>] [--scale <倍率>] [--fps <fps>]
+            [--codec h264|h265|av1|vp9|4444|422hq|hqx|…] [--quality low|medium|high|max] [--bitrate <Mbps>] [--depth <bit>]
+            [--alpha straight|premultiplied|none] [--transfer linear|srgb] [--dither diffusion|ordered|none] [--name <名前>]
+            [--still] [--no-audio] [--no-repeat] [--timing]
+  sb timing <作品> [--from <フレーム>] [--to <フレーム>]";
+
+/// 引数を export に渡す形にする。知らない引数や数でない値は、黙って無視せず断る
+fn options(args: &[String], render: bool) -> Result<Value, String> {
+    let mut a = json!({});
+    let mut i = 0;
+    while i < args.len() {
+        let key = args[i].strip_prefix("--").ok_or(format!("{} が分からない\n{USAGE}", args[i]))?;
+        if let Some((_, name, v)) = SWITCHES.iter().find(|s| render && s.0 == args[i]) {
+            a[*name] = json!(v);
+            i += 1;
+            continue;
+        }
+        let value = args.get(i + 1).ok_or(format!("--{key} に値がない"))?;
+        if NUMBERS.contains(&key) && (render || key == "from" || key == "to") {
+            let n: f64 = value.parse().map_err(|_| format!("--{key} は数で指定する(指定は {value})"))?;
+            a[key] = if n.fract() == 0.0 && n >= 0.0 { json!(n as u64) } else { json!(n) };
+        } else if render && WORDS.contains(&key) {
+            a[key] = json!(value);
+        } else {
+            return Err(format!("--{key} が分からない\n{USAGE}"));
+        }
+        i += 2;
+    }
+    Ok(a)
+}
 
 #[tokio::main]
 async fn main() {
@@ -125,18 +159,16 @@ async fn main() {
                 std::process::exit(2);
             };
             let render = cmd == "render";
-            let mut a = json!({ "work": work });
-            if render {
-                a["format"] = json!(arg(&args, "--format").unwrap_or_else(|| "mp4".into()));
-                a["timing"] = json!(args.iter().any(|x| x == "--timing"));
-                if let Some(v) = arg(&args, "--transfer") {
-                    a["transfer"] = json!(v);
+            let mut a = match options(&args[2..], render) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("sb: {e}");
+                    std::process::exit(2);
                 }
-            }
-            for k in if render { &["from", "to", "depth"][..] } else { &["from", "to"] } {
-                if let Some(v) = arg(&args, &format!("--{k}")).and_then(|s| s.parse::<u64>().ok()) {
-                    a[*k] = json!(v);
-                }
+            };
+            a["work"] = json!(work);
+            if render && a.get("format").is_none() {
+                a["format"] = json!("mp4");
             }
             match call_tool(if render { "export" } else { "export_timing" }, a).await {
                 Ok(res) => {

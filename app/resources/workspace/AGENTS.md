@@ -324,7 +324,7 @@ Sketchbench のMCPサーバー(`sketchbench`)につながっていれば、人�
 | `render_frames` / `render_contact_sheet` | 描いた画像を返す(長辺1024pxのJPEG) |
 | `get_diagnostics` / `inspect_asset` | 診断、素材の中身(音声のBPM・ビート、MIDIのノートなど) |
 | `set_params` / `set_keyframes` / `update_layer` / `set_layers` / `set_event_map` / `get_tracks` / `set_clips` | project.json を変える(直接書かずにこれを使う)。`set_keyframes` は params・クリップのフィールド・合成の値(`property`)のキーを丸ごと置き換え、`update_layer` はレイヤー1つの設定を部分的に変える |
-| `export` | MP4(音声付き)、連番PNG、連番EXR(`format: "exr"`)、ProRes 4444(`format: "prores"`。アルファ付きの MOV、音声は PCM。AE などでの重ね合わせ用)で書き出し、終わるまで待つ。大きさ(`width`・`height`)、`depth`(連番PNG・ProRes は 8・16、EXR は 16・32)、連番PNGの `alpha`(straight・premultiplied・none)、EXR の `transfer`(linear・srgb)、`timing`(AE・Blender 用のタイミングデータも書く)、`motionBlur`(`{ samples, shutter }`、pure のスケッチだけ)、MP4・ProRes の `loudness`(`{ lufs: -14 }` など。トゥルーピークは -1 dBTP に抑える)、ファイル名に付ける `name` を指定できる |
+| `export` | 動画・GIF・連番・音声を書き出し、終わるまで待つ。形式と設定は「書き出し」 |
 | `export_timing` | 映像は書き出さず、AE・Blender 用のタイミングデータだけを書く |
 | `queue_add` / `queue_list` / `queue_cancel` | レンダーキュー。`export` と同じ仕様を配列で積み、登録順に1つずつ書き出す(16:9 と 9:16 などをまとめて)。積んだらすぐ返るので、`queue_list` で状態を見る |
 | `list_history` / `restore_history` | 履歴(git)の一覧と巻き戻し(その作品だけ) |
@@ -349,7 +349,31 @@ command = "<sb.exe のパス>"
 args = ["mcp"]
 ```
 
-書き出しはコマンドでもできます: `sb render <作品> --format mp4 --from 0 --to 300`
+## 書き出し
+
+`export`・`queue_add`・`sb render` は同じ設定を受け取ります(例: `sb render <作品> --format webm --quality max --from 0 --to 300`)。その形式で使えない設定を渡すと、使える値を添えて断ります。
+
+| `format` | `codec`(先頭が既定) | 色深度 `depth` | 透明 | 用途 |
+| --- | --- | --- | --- | --- |
+| `mp4` | `h264`・`h265`・`av1` | 8(h265・av1 は 10 も) | なし | 投稿・確認 |
+| `webm` | `vp9`・`av1` | 8(av1 は 10 も) | vp9 だけ | Webページ・配信 |
+| `prores` | `4444`・`4444xq`・`422hq`・`422`・`422lt`・`422proxy` | 16・8(渡す深度) | 4444・4444xq | 編集ソフト |
+| `dnxhr` | `hqx`・`444`・`hq`・`sq`・`lb` | 16・8(渡す深度) | なし | 編集ソフト |
+| `gif`・`webp`・`apng` | | 8 | あり(gif は透明か不透明かだけ) | 短いループ |
+| `png`・`tiff` | | 8・16 | あり | 連番・静止画 |
+| `jpeg` | | 8 | なし | 連番・静止画 |
+| `exr` | | 16・32(浮動小数) | あり(プリマルチプライド) | 合成 |
+| `wav`・`flac`・`mp3` | | wav 24・16・32、flac 24・16 | | 音声だけ |
+
+- 範囲: `from`・`to`(フレーム)。`still: true` なら `from` の1フレームだけを1つのファイルにする(連番の形式)
+- 大きさ: `width`・`height` はその大きさでスケッチを描く(スケッチには新しい `width`・`height` が渡る)。`scale`(0.05〜1)は作品の大きさで描いてから縮めるので、px で書いた線や文字の比率が変わらない(png・exr 以外)
+- `fps`: 作品より低いフレームレートにする(例: 作品が30、GIF は15)
+- 画質: `quality` の low・medium・high(既定)・max。mp4・webm は `bitrate`(Mbps)でも指定できる
+- 透明: `alpha: "none"` で黒の上に重ねて不透明にする。png は `"premultiplied"` も選べる
+- `gif`・`webp`・`apng`: `repeat: false` で1回だけ再生。gif は `dither`(diffusion・ordered・none)で色の減らし方を選ぶ
+- 音声: 音声を持つ動画は `audio: false` で外せる。`loudness`(`{ lufs: -14 }` など)で音量を揃える。トゥルーピークは -1 dBTP に抑える
+- `motionBlur`: `{ samples, shutter }`。pure のスケッチだけにかかる
+- `name`: ファイル名の末尾に付ける
 
 ## AE・Blender での仕上げ
 

@@ -18,6 +18,8 @@ pub struct Footage {
     pub sequence: bool,
     /// "straight"・"premultiplied"・"none"
     pub alpha: String,
+    /// 作品より下げて書き出せるので、作品の fps とは別に持つ
+    pub fps: [u32; 2],
 }
 
 /// 書くだけになったスクリプト。書き出しの開始時に作り、終わってから書く(途中で作品を直しても映像とずれない)
@@ -132,7 +134,7 @@ fn data(dir: &Path, work: &str, p: &Project, from: u64, to: u64, size: (u32, u32
         "markers": markers,
         "hits": hits,
         "clips": clips,
-        "footage": footage.map(|f| json!({ "path": f.path, "sequence": f.sequence, "alpha": f.alpha })),
+        "footage": footage.map(|f| json!({ "path": f.path, "sequence": f.sequence, "alpha": f.alpha, "fps": f.fps })),
     }))
 }
 

@@ -19,4 +19,5 @@
 - CLI名は `sb`、ランタイムのパッケージ名は `@sketchbench/runtime`。
 - 動作確認で実際のマウスやキーを送らない(利用者の別のウィンドウに入力が漏れる)。開発ビルドを `SB_DEBUG_PORT=<番号>` で起動し、`node tools/ui-cdp.mjs <番号> "<式>"` でUIを操作し、`tools/screenshot-window.ps1` で取り込む。
 - ランタイム・合成・書き出しを変えたら `node tools/regress.mjs` で回帰テストと決定性テストを通す(先に開発ビルドのアプリを閉じる)。見た目を意図して変えたときだけ `--update` で基準画像(`tests/baseline/`)を作り直す。
+- 書き出しの形式や設定を変えたら `node tools/check-formats.mjs` も通す(先に開発ビルドのアプリを閉じる)。
 - MCPの動作確認は `node tools/mcp-call.mjs <sb.exe> <出力先> '<呼び出しのJSON配列>'` で行う(結果はパイプに通さずファイルへ書く。アプリが出力を握ったままになることがある)。
