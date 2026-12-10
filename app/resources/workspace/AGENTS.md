@@ -134,6 +134,28 @@ draw({ t, events, section, beats }, { drums }) {
 
 `eventMap` はノート番号と演出の名前の対応表です。割り当てを変えてもスケッチは書き換えずに済みます。
 
+### 歌声合成のファイル(歌詞・母音・音の高さ)
+
+Synthesizer V(`.svp`)、VOCALOID(`.vsqx`・`.vpr`)、OpenUtau(`.ustx`)、UTAU(`.ust`)、CeVIO(`.ccs`)、VoiSona(`.tssln`)、MusicXML(`.musicxml`)などを、そのまま `assets/` に置いて読めます(`templates/vocal-basic`)。
+
+```ts
+async setup({ assets }) {
+  return { song: await assets.vocal("song.svp") };   // { offset: 秒, track: 番号か名前, gap: 秒 } も渡せる
+},
+draw({ t }, { song }) {
+  const s = song.syllableAt(t);        // 歌っている1音。{ lyric, vowel, pitch, start, end, index, elapsed, progress } か null
+  const p = song.phraseAt(t, 0.5);     // 歌っているフレーズ。{ text, syllables, … }。0.5秒は終わったあとも返す
+  const y = song.pitchAt(t);           // 音の高さ(60 が C4、小数)。ビブラートやしゃくりを含む。歌っていなければ null
+  const hit = Math.exp(-song.since(t) * 8);   // 歌い始めから減衰する値
+},
+```
+
+- `vowel` は `"a"`・`"i"`・`"u"`・`"e"`・`"o"`・`"N"`(ん)。口の形を変えるときなどに使います。英語の歌詞では空のことがあります
+- 伸ばす音符(「-」「+」「ー」)は前の音に含めます。音符のまま見るには `notes`・`noteAt(t)`(`slur: true` が伸ばす音符)を使います
+- `gap`(既定 0.3)秒以上あくか、息の記号があると、次のフレーズになります
+- ファイルの先頭は作品の0秒に合わせます。音声とずれるときは `offset` で合わせます(VOCALOID の前置きの小節は数えません)
+- 歌詞を手で直したいときは、MCP の `import_vocal` かアセット画面の「歌詞をクリップにする」で、クリップトラックに並べます。トラックに `vowel`(text)と `pitch`(float)のフィールドがあれば、母音と音の高さも入ります
+
 ### クリップトラック(歌詞・テロップなど)
 
 「どの時刻に何を」はアプリのタイムラインで作り、スケッチは宣言して読むだけにします。
@@ -324,6 +346,7 @@ Sketchbench のMCPサーバー(`sketchbench`)につながっていれば、人�
 | `render_frames` / `render_contact_sheet` | 描いた画像を返す(長辺1024pxのJPEG) |
 | `get_diagnostics` / `inspect_asset` | 診断、素材の中身(音声のBPM・ビート、MIDIのノートなど) |
 | `set_params` / `set_keyframes` / `update_layer` / `set_layers` / `set_event_map` / `get_tracks` / `set_clips` | project.json を変える(直接書かずにこれを使う)。`set_keyframes` は params・クリップのフィールド・合成の値(`property`)のキーを丸ごと置き換え、`update_layer` はレイヤー1つの設定を部分的に変える |
+| `import_vocal` | 歌声合成のファイルの歌詞を、時刻どおりにクリップトラックへ並べる(`unit`: syllable・phrase)。中身は `inspect_asset` で見る |
 | `export` | 動画・GIF・連番・音声を書き出し、終わるまで待つ。形式と設定は「書き出し」 |
 | `export_timing` | 映像は書き出さず、AE・Blender 用のタイミングデータだけを書く |
 | `queue_add` / `queue_list` / `queue_cancel` | レンダーキュー。`export` と同じ仕様を配列で積み、登録順に1つずつ書き出す(16:9 と 9:16 などをまとめて)。積んだらすぐ返るので、`queue_list` で状態を見る |

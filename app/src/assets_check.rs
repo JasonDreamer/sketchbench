@@ -40,6 +40,7 @@ pub fn list(dir: &Path) -> Value {
             let kind = match ext.as_str() {
                 "wav" | "mp3" | "flac" | "ogg" | "m4a" | "aac" | "aif" | "aiff" => "audio",
                 "mid" | "midi" => "midi",
+                e if crate::vocal::EXTENSIONS.contains(&e) => "vocal",
                 "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => "image",
                 "ttf" | "otf" | "woff" | "woff2" => "font",
                 "mp4" | "mov" | "webm" | "mkv" => "video",

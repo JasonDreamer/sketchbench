@@ -12,6 +12,7 @@ import { Compositor, type ReadOptions } from "./compositor.js";
 import { FrameCache, hashText } from "./cache.js";
 import { loadGlyphFont } from "./text.js";
 import { loadVideo } from "./video.js";
+import { loadVocal } from "./vocal.js";
 import { FxRunner } from "./effects.js";
 import { registerFont } from "./html.js";
 import type { FeedbackProg, IsfProgram, PersistentSnap } from "./isf.js";
@@ -955,6 +956,10 @@ function assetsApi(work: string, project: ProjectInfo, clock: LayerClock) {
     /** MIDIファイル。offset は秒(作品時刻でのファイルの先頭) */
     async midi(rel: string, opts: { offset?: number } = {}) {
       return bindTime(await loadMidi(work, rel, opts.offset ?? 0), TIME_ARGS.midi, clock.toWork);
+    },
+    /** 歌声合成のファイル(svp・vsqx・ustx など)。offset は秒、track は番号か名前、gap はフレーズを分ける間(秒) */
+    async vocal(rel: string, opts: { offset?: number; track?: number | string; gap?: number } = {}) {
+      return bindTime(await loadVocal(work, rel, opts), TIME_ARGS.vocal, clock.toWork);
     },
     /** 動画(WebCodecs で読めない形式は Rust コアがプロキシを作る)。frameAt(t) でフレームを取る */
     async video(rel: string) {

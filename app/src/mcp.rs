@@ -323,6 +323,13 @@ pub struct SetClipsArg {
     pub replace: bool,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct ImportVocalArg {
+    pub work: String,
+    #[serde(flatten)]
+    pub options: crate::vocal::ImportVocal,
+}
+
 /// 書き出しの仕様
 #[derive(Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -620,6 +627,15 @@ impl Tools {
             Err(e) => return fail(e),
         };
         let Some(path) = workspace::safe_rel(&dir, &a.path) else { return fail("作品フォルダの外は読めない") };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if crate::vocal::EXTENSIONS.contains(&ext.as_str()) {
+            let core = self.core.clone();
+            let r = tokio::task::spawn_blocking(move || crate::vocal::load(&core, &a.work, &a.path, crate::vocal::DEFAULT_GAP)).await.unwrap_or_else(|e| Err(e.to_string()));
+            return match r {
+                Ok(s) => ok_json(crate::vocal::summary(&s)),
+                Err(e) => fail(e),
+            };
+        }
         let v = tokio::task::spawn_blocking(move || diagnostics::inspect_asset(&dir, &path)).await.unwrap_or_else(|e| Err(e.to_string()));
         match v {
             Ok(v) => ok_json(v),
@@ -784,6 +800,16 @@ impl Tools {
     async fn set_clips(&self, Parameters(a): Parameters<SetClipsArg>) -> Result<CallToolResult, ErrorData> {
         let op = edit::Op::SetClips { layer: a.layer, track: a.track, add: a.add, update: a.update, delete: a.delete, replace: a.replace };
         match self.apply(&a.work, op) {
+            Ok(r) => ok_json(r),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "歌声合成のファイル(svp・vsqx・vpr・ustx・ust など)の歌詞を、時刻どおりにクリップトラックへ並べる。トラックに vowel・pitch のフィールドがあれば母音と音の高さも入れる")]
+    async fn import_vocal(&self, Parameters(a): Parameters<ImportVocalArg>) -> Result<CallToolResult, ErrorData> {
+        let (core, work) = (self.core.clone(), a.work.clone());
+        let op = tokio::task::spawn_blocking(move || crate::vocal::import_op(&core, &work, a.options)).await.unwrap_or_else(|e| Err(e.to_string()));
+        match op.and_then(|op| self.apply(&a.work, op)) {
             Ok(r) => ok_json(r),
             Err(e) => fail(e),
         }

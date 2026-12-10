@@ -47,6 +47,8 @@ pub struct Core {
     pub rev: AtomicU64,
     pub logs: Mutex<Vec<Value>>,
     pub jobs: Mutex<HashMap<String, export::Job>>,
+    /// 歌声合成のファイルを読ませているページを待っている相手(vocal.rs)
+    pub vocal_waiters: crate::vocal::Waiters,
     /// レンダーキュー(queue.rs)
     pub queue: Mutex<Vec<crate::queue::Item>>,
     pub queue_running: AtomicBool,
@@ -92,6 +94,7 @@ impl Core {
             seq: AtomicU64::new(1),
             rev: AtomicU64::new(1),
             logs: Default::default(),
+            vocal_waiters: Default::default(),
             jobs: Default::default(),
             queue: Default::default(),
             queue_running: AtomicBool::new(false),

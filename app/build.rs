@@ -26,6 +26,8 @@ const COMMANDS: &[&str] = &[
     "code_read",
     "code_write",
     "edit_project",
+    "import_vocal",
+    "export_timing",
     "undo",
     "redo",
     "midi_connect",

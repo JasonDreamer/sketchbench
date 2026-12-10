@@ -568,7 +568,7 @@ export function App() {
       case "assets":
         return (
           <Show when={work() && project() ? work() : null} keyed fallback={<div class="hint">作品を開くと素材の一覧が出ます。</div>}>
-            {(w) => <AssetsPanel work={w} project={project()!} edit={edit} status={setStatus} fail={fail} />}
+            {(w) => <AssetsPanel tracks={clipTracks()} work={w} project={project()!} edit={edit} status={setStatus} fail={fail} />}
           </Show>
         );
       default:

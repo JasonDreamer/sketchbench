@@ -77,6 +77,7 @@ export const TIME_ARGS = {
   midi: { notesAt: [0], ccAt: [1], since: [1], envelope: [1] },
   events: { since: [1], last: [1], count: [1], between: [1, 2] },
   track: { at: [0] },
+  vocal: { noteAt: [0], syllableAt: [0], phraseAt: [0], since: [0], pitchAt: [0] },
 } satisfies Record<string, Record<string, number[]>>;
 
 const vec2 = (v: unknown, d: [number, number]): [number, number] => {

@@ -156,6 +156,11 @@ export interface Assets {
   audio(path: string): Promise<AudioTrack>;
   /** MIDIファイル(.mid)。offset は秒(作品時刻でのファイルの先頭) */
   midi(path: string, opts?: { offset?: number }): Promise<MidiTrack>;
+  /**
+   * 歌声合成のファイル(.svp・.vsqx・.vpr・.ustx・.ust など)。offset は秒(作品時刻でのファイルの先頭)、
+   * track は歌のあるトラックの番号か名前(既定 0)、gap はこの秒数以上あいたら次のフレーズにする(既定 0.3)
+   */
+  vocal(path: string, opts?: { offset?: number; track?: number | string; gap?: number }): Promise<VocalTrack>;
   url(path: string): string;
   image(path: string): Promise<HTMLImageElement>;
   text(path: string): Promise<string>;
@@ -317,6 +322,38 @@ export interface MidiTrack {
   since(f: NoteFilter, t: number): number;
   /** ADSRのエンベロープ(0〜1、ベロシティを掛ける)。既定は attack 0、decay 0.25、sustain 0、release 0.1 */
   envelope(f: NoteFilter, t: number, e?: { attack?: number; decay?: number; sustain?: number; release?: number }): number;
+}
+
+/** 鳴っているもの。after は終わってからの秒数(tail を渡したとき) */
+export type VocalActive<T> = T & { elapsed: number; progress: number; after: number };
+/** 母音。"N" は「ん」、分からなければ空 */
+export type Vowel = "a" | "i" | "u" | "e" | "o" | "N" | "";
+/** 1音。伸ばす音符は前の音に含める */
+export interface VocalSyllable { lyric: string; vowel: Vowel; pitch: number; start: number; end: number; index: number; phrase: number }
+export interface VocalPhrase { text: string; start: number; end: number; index: number; syllables: VocalSyllable[] }
+/** 音符。slur は前の音を伸ばす音符、pitch は MIDI のノート番号(60 が C4) */
+export interface VocalNote { lyric: string; raw: string; phoneme: string; vowel: Vowel; slur: boolean; pitch: number; start: number; end: number; phrase: number }
+
+/** 歌声合成のファイルの1トラック。at の付く関数は時刻 t(秒)で引く */
+export interface VocalTrack {
+  readonly name: string;
+  readonly trackNames: readonly string[];
+  readonly duration: number;
+  /** [時刻, BPM] */
+  readonly tempos: readonly [number, number][];
+  readonly notes: readonly VocalNote[];
+  readonly syllables: readonly VocalSyllable[];
+  readonly phrases: readonly VocalPhrase[];
+  /** 鳴っている音符(伸ばす音符もそのまま) */
+  noteAt(t: number): VocalActive<VocalNote> | null;
+  /** 歌っている1音。tail 秒だけ、終わったあとも返す */
+  syllableAt(t: number, tail?: number): VocalActive<VocalSyllable> | null;
+  /** 歌っているフレーズ。tail 秒だけ、終わったあとも返す */
+  phraseAt(t: number, tail?: number): VocalActive<VocalPhrase> | null;
+  /** 直前に歌い始めた音からの秒数 */
+  since(t: number): number;
+  /** 音の高さ(ノート番号、小数。ビブラートなどを含む)。歌っていなければ null */
+  pitchAt(t: number): number | null;
 }
 
 export interface DrawContext<R extends RendererKind, P extends Record<string, ParamDecl>, T extends Record<string, TrackDecl> = {}> {

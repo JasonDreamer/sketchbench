@@ -132,6 +132,8 @@ pub fn handle(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Response<Vec<u8>
         }
         "/vendor/p5.js" => file(&repo.join("node_modules/p5/lib/p5.esm.min.js")),
         "/vendor/hydra-synth.js" => file(&repo.join("node_modules/hydra-synth/dist/hydra-synth.js")),
+        // 歌声合成のファイルの読み込み(MIT。vocal-host.ts だけが読む)
+        "/vendor/utaformatix.js" => file(&repo.join("node_modules/@jsr/sevenc-nanashi__utaformatix-ts/core.js")),
         "/vendor/mediabunny.js" => file(&repo.join("node_modules/mediabunny/dist/bundles/mediabunny.min.mjs")),
         "/vendor/opentype.js" => file(&repo.join("node_modules/opentype.js/dist/opentype.min.mjs")),
         "/api/project" => api_project(&c, &query(&req, "work").unwrap_or_default()),
@@ -141,8 +143,15 @@ pub fn handle(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Response<Vec<u8>
             let mut s = c.sketches.lock().unwrap();
             let e = s.entry(l.clone()).or_default();
             e.last_hb = Some(Instant::now());
+            let mut ready = false;
             if let Some(ph) = query(&req, "phase") {
+                ready = ph == "ready" && e.phase != ph;
                 e.phase = ph;
+            }
+            drop(s);
+            // 読み込み中に送った時刻は届いていないことがあるので、準備ができたら今の時刻を送り直す
+            if ready && l == *c.preview_label.lock().unwrap() {
+                c.broadcast_time();
             }
             resp(200, "text/plain", vec![])
         }
@@ -191,6 +200,13 @@ pub fn handle(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Response<Vec<u8>
             resp(200, "text/plain", vec![])
         }
         p if p.starts_with("/export/") => export_route(&c, p, &req),
+        p @ ("/vocal/done" | "/vocal/fail") => {
+            let body = String::from_utf8_lossy(req.body()).to_string();
+            match crate::vocal::done(&c, &query(&req, "id").unwrap_or_default(), if p == "/vocal/done" { Ok(body) } else { Err(body) }) {
+                Ok(()) => resp(200, "text/plain", vec![]),
+                Err(e) => err(404, e),
+            }
+        }
         // 開発用: --verify の結果を表示して終了する
         "/verify/result" => {
             println!("[verify] {}", String::from_utf8_lossy(req.body()));
@@ -313,6 +329,11 @@ fn work_file(c: &Arc<Core>, p: &str, req: &Request<Vec<u8>>) -> Response<Vec<u8>
                 Err(e) => err(422, e),
             },
             None => err(403, ""),
+        },
+        // /work/<作品>/vocal/<作品内の相対パス>?gap=<秒> : 歌声合成のファイルを秒に直した歌詞・母音・音の高さ
+        "vocal" => match crate::vocal::load(c, work, rel, query(req, "gap").and_then(|g| g.parse().ok()).unwrap_or(crate::vocal::DEFAULT_GAP)) {
+            Ok(s) => json_resp(serde_json::to_value(s).unwrap()),
+            Err(e) => err(422, e),
         },
         // /work/<作品>/mixdown/<from>-<to>@<sr> : 作品の音声トラックのミックス(f32 LE、ステレオのインターリーブ)
         "mixdown" => {

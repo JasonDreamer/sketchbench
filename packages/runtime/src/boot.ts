@@ -366,5 +366,6 @@ function installRegionSelect(engine: Engine) {
 }
 
 if (mode === "export") exportJob();
+else if ((mode as string) === "vocal") import("./vocal-host.js").then((m) => m.host());
 else if ((mode as string) === "verify") import("./verify.js").then((m) => m.verify());
 else preview();

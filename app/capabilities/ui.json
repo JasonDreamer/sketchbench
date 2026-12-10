@@ -31,6 +31,8 @@
     "allow-code-read",
     "allow-code-write",
     "allow-edit-project",
+    "allow-import-vocal",
+    "allow-export-timing",
     "allow-undo",
     "allow-redo",
     "allow-midi-connect",

@@ -22,6 +22,7 @@ mod player;
 mod queue;
 mod session;
 mod timing;
+mod vocal;
 mod lsp;
 mod assets_check;
 mod schema;
@@ -378,6 +379,15 @@ fn redo(app: AppHandle) -> CmdResult {
     Ok(json!({ "label": c.editor.redo(&dir)? }))
 }
 
+/// 歌声合成のファイルの歌詞を、クリップトラックに並べる
+#[tauri::command]
+async fn import_vocal(app: AppHandle, options: vocal::ImportVocal) -> CmdResult {
+    let c = core(&app);
+    let work = c.work.lock().unwrap().clone().ok_or("作品を開いていない")?;
+    let op = tauri::async_runtime::spawn_blocking(move || vocal::import_op(&c, &work, options)).await.map_err(|e| e.to_string())??;
+    edit_project(app, op)
+}
+
 /// MIDI入力を開き直し、ポートと録音の状態を返す
 #[tauri::command]
 async fn midi_connect(app: AppHandle) -> CmdResult {
@@ -481,6 +491,7 @@ fn main() {
             code_read,
             code_write,
             edit_project,
+            import_vocal,
             undo,
             redo,
             midi_connect,
