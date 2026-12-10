@@ -62,7 +62,14 @@ export type PersistentSnap = { name: string; w: number; h: number; data: Uint8Ar
 
 interface Target { name: string; persistent: boolean; float: boolean; w: number; h: number; tex: WebGLTexture[]; fb: WebGLFramebuffer[]; cur: number }
 
-export class IsfProgram {
+/** 前のフレームの結果を持つもの。engine.ts が保存点を取って、シークのときに戻す */
+export interface FeedbackProg {
+  snapshot(): PersistentSnap;
+  restore(snap: PersistentSnap): void;
+  reset(): void;
+}
+
+export class IsfProgram implements FeedbackProg {
   readonly inputs: IsfInput[];
   readonly passes: PassDecl[];
   /** PERSISTENT のバッファがある(前のフレームの結果を使う) */

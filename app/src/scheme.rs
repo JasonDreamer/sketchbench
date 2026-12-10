@@ -131,6 +131,7 @@ pub fn handle(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Response<Vec<u8>
             }
         }
         "/vendor/p5.js" => file(&repo.join("node_modules/p5/lib/p5.esm.min.js")),
+        "/vendor/hydra-synth.js" => file(&repo.join("node_modules/hydra-synth/dist/hydra-synth.js")),
         "/vendor/mediabunny.js" => file(&repo.join("node_modules/mediabunny/dist/bundles/mediabunny.min.mjs")),
         "/vendor/opentype.js" => file(&repo.join("node_modules/opentype.js/dist/opentype.min.mjs")),
         "/api/project" => api_project(&c, &query(&req, "work").unwrap_or_default()),

@@ -13,7 +13,8 @@ import { FrameCache, hashText } from "./cache.js";
 import { loadGlyphFont } from "./text.js";
 import { loadVideo } from "./video.js";
 import { FxRunner } from "./effects.js";
-import type { IsfProgram, PersistentSnap } from "./isf.js";
+import { registerFont } from "./html.js";
+import type { FeedbackProg, IsfProgram, PersistentSnap } from "./isf.js";
 import { bindTime, LayerClock, placement, TIME_ARGS, type LayerSettings } from "./layer.js";
 import { beatsFn, clearMidiCache, Events, fetchMidi, loadMidi, makeMarkers, MidiTrack, sectionFn, type MarkerInfo } from "./midi.js";
 
@@ -356,10 +357,10 @@ export class Engine {
     return m;
   }
 
-  /** 前のフレームの結果を持つシェーダー(PERSISTENT のバッファ): ISF のレイヤー自身と、かけているエフェクト */
-  private fbProgs(l: Loaded): IsfProgram[] {
-    const out: IsfProgram[] = [];
-    if (l.def.feedbackProg) out.push(l.def.feedbackProg);
+  /** 前のフレームの結果を持つもの: レイヤー自身(ISF の PERSISTENT、Hydra の src(o0))と、かけているエフェクト */
+  private fbProgs(l: Loaded): FeedbackProg[] {
+    const out: FeedbackProg[] = [];
+    if (l.renderer.feedback) out.push(l.renderer.feedback);
     for (const e of l.fx) if (e.enabled && e.prog.persistent) out.push(e.prog);
     return out;
   }
@@ -373,7 +374,7 @@ export class Engine {
    * フィードバック: バッファを作品のフレーム W の直前(W-1 を処理し終えた状態)にする。
    * 直前の保存点か今の状態の近いほうから、途中のフレームを描いて(合成はしない)進める
    */
-  private async advanceFb(l: Loaded, id: string, W: number, progs: IsfProgram[]) {
+  private async advanceFb(l: Loaded, id: string, W: number, progs: FeedbackProg[]) {
     const key = this.fbKey(l);
     const start = l.clock.start;
     if (!l.fb || l.fb.key !== key) {
@@ -400,7 +401,7 @@ export class Engine {
     }
   }
 
-  private saveFb(l: Loaded, f: number, progs: IsfProgram[]) {
+  private saveFb(l: Loaded, f: number, progs: FeedbackProg[]) {
     const fb = l.fb!;
     const start = l.clock.start;
     if ((f - start) % fb.interval !== 0 || fb.saves.has(f)) return;
@@ -429,7 +430,7 @@ export class Engine {
       markers: this.markers, tracks: l.tracks, inputs: { layer: () => null },
     };
     try {
-      await l.renderer.frame(() => l.def.draw(ctx, l.state));
+      await l.renderer.frame(() => l.def.draw(ctx, l.state), { t, fps: this.fps });
     } catch (e) {
       if (l.failedAt < 0) log("error", `draw で例外(frame ${W}): ${errorText(e)}`);
       l.failedAt = W;
@@ -512,7 +513,7 @@ export class Engine {
       markers: this.markers, tracks: l.tracks, inputs: { layer: () => null },
     };
     try {
-      await l.renderer.frame(() => l.def.draw(ctx, l.state));
+      await l.renderer.frame(() => l.def.draw(ctx, l.state), { t, fps: this.fps });
     } catch (e) {
       if (l.failedAt < 0) log("error", `draw で例外(frame ${f}): ${errorText(e)}`);
       l.failedAt = f;
@@ -580,7 +581,7 @@ export class Engine {
         const isf = createIsf(body.source, body.meta, w, h);
         // PERSISTENT のバッファを使うシェーダーは前のフレームに依存する(フィードバック)。保存点から進める stateful として扱う(modeOf)
         // image 入力には、同じ名前のレイヤーの描画結果を渡す(inputs.layer と同じく、自分より下のレイヤー)
-        def = { mode: "pure", feedbackProg: isf.persistent ? isf.prog : null, renderer: "shader", isf: body.meta, draw: ({ t, frame, p, inputs }: any) => isf.setUniforms(p, t, 1 / this.fps, frame, inputs) };
+        def = { mode: "pure", renderer: "shader", isf: body.meta, draw: ({ t, frame, p, inputs }: any) => isf.setUniforms(p, t, 1 / this.fps, frame, inputs) };
         renderer = isf;
       } else {
         // 変換エラーは診断のJSONで返ってくるので、importの前に確かめる
@@ -592,13 +593,14 @@ export class Engine {
         if (!def || typeof def.draw !== "function") throw new Error(`${info.sketch}: default export に defineSketch({ draw }) がない`);
         const kind = def.renderer ?? "canvas2d";
         // rendererの種類が同じならcanvasとコンテキストを使い回す
-        const reuse = !fresh && prev && prev.renderer.kind === kind && kind !== "p5" && prev.renderer.canvas.width === w && prev.renderer.canvas.height === h;
-        renderer = reuse ? prev!.renderer : await createRenderer(kind, w, h, this.host);
+        const reuse = !fresh && prev && prev.renderer.kind === kind && (kind === "canvas2d" || kind === "webgl") && prev.renderer.canvas.width === w && prev.renderer.canvas.height === h;
+        renderer = reuse ? prev!.renderer : await createRenderer(kind, w, h, this.host, def.mode ?? "sequential");
       }
       const { entries: params, types } = resolveParams(def, info.params);
       let state: unknown;
       try {
         state = def.setup ? await def.setup({ width: w, height: h, p: evalParams(params, types, 0), assets: assetsApi(this.work, this.project, clock), g: renderer.g, canvas: renderer.canvas }) : undefined;
+        renderer.ready?.();
       } catch (e) {
         if (!prev || prev.renderer !== renderer) renderer.dispose();
         throw e;
@@ -630,7 +632,7 @@ export class Engine {
       this.cache?.dropLayer(info.id);
       this.inputSources.delete(info.id);
       if (info.kind !== "comp") post(`/declare?work=${encodeURIComponent(this.work)}&sketch=${encodeURIComponent(info.sketch)}`, JSON.stringify({
-        mode: def.feedbackProg ? "stateful" : def.mode ?? "sequential", renderer: def.renderer ?? (info.kind === "isf" ? "shader" : "canvas2d"), params: declaredParams(def), tracks: def.tracks ?? null,
+        mode: renderer.feedback && def.mode === "pure" ? "stateful" : def.mode ?? "sequential", renderer: def.renderer ?? (info.kind === "isf" ? "shader" : "canvas2d"), params: declaredParams(def), tracks: def.tracks ?? null,
       })).catch(() => {});
       if (!fresh) log("info", `${this.tag}${nameOf(info)} を読み込んだ`);
       return true;
@@ -787,7 +789,7 @@ export class Engine {
         markers: this.markers, tracks: l.tracks, inputs,
       };
       try {
-        await l.renderer.frame(() => l.def.draw(ctx, l.state));
+        await l.renderer.frame(() => l.def.draw(ctx, l.state), { t, fps: this.fps });
         l.failedAt = -1;
       } catch (e) {
         if (l.failedAt < 0) log("error", `draw で例外(frame ${frame}): ${errorText(e)}`);
@@ -963,6 +965,7 @@ function assetsApi(work: string, project: ProjectInfo, clock: LayerClock) {
       return loadGlyphFont(url(rel));
     },
     async font(family: string, rel: string) {
+      registerFont(family, url(rel));
       const f = new FontFace(family, `url(${url(rel)})`);
       await f.load();
       document.fonts.add(f);

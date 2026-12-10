@@ -32,11 +32,74 @@ export type Params<P extends Record<string, ParamDecl>> = { [K in keyof P]: Para
  */
 export type Mode = "pure" | "stateful" | "sequential";
 
+/** Hydra の引数。関数を渡すと毎フレーム評価される。配列は bpm に合わせて順に使われる */
+export type HydraValue = number | number[] | ((props: { time: number; bpm: number }) => number);
+/** Hydra の式。osc(10).rotate(0.5).out() のようにつなぐ(関数の一覧は Hydra の公式リファレンスと同じ) */
+export type HydraChain = {
+  /** 出力へ送る(既定は o0)。setup で呼ぶ */
+  out(output?: HydraOutput): void;
+} & {
+  [K in
+    | "rotate" | "scale" | "pixelate" | "repeat" | "repeatX" | "repeatY" | "kaleid" | "scroll" | "scrollX" | "scrollY"
+    | "posterize" | "shift" | "invert" | "contrast" | "brightness" | "luma" | "thresh" | "color" | "saturate" | "hue" | "colorama" | "sum" | "r" | "g" | "b" | "a"]: (...args: HydraValue[]) => HydraChain;
+} & {
+  [K in
+    | "add" | "sub" | "layer" | "blend" | "mult" | "diff" | "mask"
+    | "modulate" | "modulateRepeat" | "modulateRepeatX" | "modulateRepeatY" | "modulateKaleid" | "modulateScrollX" | "modulateScrollY"
+    | "modulateScale" | "modulatePixelate" | "modulateRotate" | "modulateHue"]: (tex: HydraChain | HydraOutput | HydraSource, ...args: HydraValue[]) => HydraChain;
+};
+
+declare global {
+  /** Hydra の引数に渡す配列の動かし方(renderer "hydra" を使うときだけ実体がある) */
+  interface Array<T> {
+    fast(speed?: number): this;
+    smooth(amount?: number): this;
+    ease(name?: string | ((x: number) => number)): this;
+    offset(amount?: number): this;
+    fit(low?: number, high?: number): number[];
+  }
+}
+export interface HydraOutput { readonly label: string }
+/** 外の画像を src(s0) で使う入力 */
+export interface HydraSource {
+  src: unknown;
+  init(opts: { src: TexImageSource; dynamic?: boolean }): void;
+  clear(): void;
+}
+/** renderer "hydra" の g。グローバルの osc() などの代わりに g.osc() と書く(const { osc, src, o0 } = g でもよい) */
+export interface Hydra {
+  osc(frequency?: HydraValue, sync?: HydraValue, offset?: HydraValue): HydraChain;
+  noise(scale?: HydraValue, offset?: HydraValue): HydraChain;
+  voronoi(scale?: HydraValue, speed?: HydraValue, blending?: HydraValue): HydraChain;
+  shape(sides?: HydraValue, radius?: HydraValue, smoothing?: HydraValue): HydraChain;
+  gradient(speed?: HydraValue): HydraChain;
+  solid(r?: HydraValue, g?: HydraValue, b?: HydraValue, a?: HydraValue): HydraChain;
+  /** 出力か外の画像を読む。出力(o0〜o3)は前のフレームの結果 */
+  src(tex: HydraOutput | HydraSource): HydraChain;
+  /** 自分の前のフレーム */
+  prev(): HydraChain;
+  o0: HydraOutput; o1: HydraOutput; o2: HydraOutput; o3: HydraOutput;
+  s0: HydraSource; s1: HydraSource; s2: HydraSource; s3: HydraSource;
+  /** 表示する出力(省略すると4つを並べる) */
+  render(output?: HydraOutput): void;
+  /** 自作の関数を足す */
+  setFunction(def: { name: string; type: "src" | "coord" | "color" | "combine" | "combineCoord"; inputs: { name: string; type: string; default: unknown }[]; glsl: string }): void;
+  /** 配列を順に使う速さ(既定 30) */
+  bpm: number;
+  speed: number;
+  readonly time: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface RendererMap {
   canvas2d: CanvasRenderingContext2D;
   webgl: WebGL2RenderingContext;
   p5: p5;
   shader: WebGL2RenderingContext;
+  hydra: Hydra;
+  /** 出力と同じ大きさの div。ここに要素と <style> を置く */
+  html: HTMLDivElement;
 }
 export type RendererKind = keyof RendererMap;
 
@@ -257,7 +320,7 @@ export interface MidiTrack {
 }
 
 export interface DrawContext<R extends RendererKind, P extends Record<string, ParamDecl>, T extends Record<string, TrackDecl> = {}> {
-  /** 選んだrendererのコンテキスト(Canvas2D、WebGL2、p5インスタンス) */
+  /** 選んだrendererのコンテキスト(Canvas2D、WebGL2、p5インスタンス、Hydra、HTML の div) */
   g: RendererMap[R];
   /** 秒(レイヤー時刻)。書き出し時も同じ値 */
   t: number;

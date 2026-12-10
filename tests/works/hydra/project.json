@@ -1,0 +1,8 @@
+{
+  "version": 1, "width": 480, "height": 270, "fps": [30, 1], "duration": 90, "seed": 1,
+  "layers": [
+    { "id": "bg", "sketch": "sketches/bg", "params": { "freq": { "value": 12, "keys": [{ "frame": 0, "value": 8 }, { "frame": 80, "value": 30 }] } } },
+    { "id": "mix", "sketch": "sketches/mix", "params": {}, "transform": { "scale": 0.3, "position": [380, 60] } },
+    { "id": "fb", "sketch": "sketches/fb", "params": {}, "start": 10 }
+  ]
+}

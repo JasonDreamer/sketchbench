@@ -28,7 +28,7 @@ import { defineSketch } from "@sketchbench/runtime";
 
 export default defineSketch({
   mode: "pure",            // 時刻tだけで結果が決まるなら "pure"
-  renderer: "p5",          // "canvas2d" | "webgl" | "p5"
+  renderer: "p5",          // "canvas2d" | "webgl" | "p5" | "hydra" | "html"
   params: {
     count: { type: "int", default: 24, min: 3, max: 80 },
     color: { type: "color", default: "#9fd3ff" },
@@ -45,7 +45,7 @@ export default defineSketch({
 
 | 名前 | 内容 |
 | --- | --- |
-| `g` | rendererのコンテキスト。canvas2d は CanvasRenderingContext2D、webgl は WebGL2RenderingContext、p5 は p5インスタンス |
+| `g` | rendererのコンテキスト。canvas2d は CanvasRenderingContext2D、webgl は WebGL2RenderingContext、p5 は p5インスタンス、hydra は Hydra の関数の入れ物、html は出力と同じ大きさの div |
 | `t` / `frame` | 秒とフレーム番号。書き出し時も同じ値 |
 | `width` / `height` | 出力解像度(project.json の値) |
 | `p` | params宣言の値。project.json の `layers[].params` で上書きできる |
@@ -59,6 +59,21 @@ paramsの型は float、int、bool、color、vec2、enum、text、file、curve�
 - `g` が p5 インスタンスなので、`g.circle(...)`、`g.background(...)` のように書きます。グローバル関数(`circle()` など)は使えません
 - アプリが `noLoop()` と `redraw()` で1フレームずつ駆動します。`createCanvas`、`frameRate`、`loop` は呼ばないでください
 - 時間は `frameCount` や `millis()` より、引数の `t` と `frame` を使ってください
+
+### Hydra
+
+- `renderer: "hydra"`。`g.osc(10).rotate(0.5).out()` のように書きます。`const { osc, noise, src, o0, render } = g` と取り出せば、Hydra のコードをほぼそのまま使えます
+- 式は `setup` で組みます。`draw` で `out()` を呼ぶとエラーになります(`mode: "sequential"` なら呼べる)。フレームごとに変わる値は `() => v.freq` のような関数で渡し、`draw` で `v` を書き換えます(`templates/hydra-basic`)
+- `src(o0)`、`src(o1)`、`prev()` は前のフレームを読みます。`mode` は `"pure"` のままでよく、アプリが見分けて保存点から描き直します
+- ほかのレイヤーを加工するには、`setup` で `g.src(g.s0)` を使い、`draw` で `const c = inputs.layer("bg"); if (c && g.s0.src !== c) g.s0.init({ src: c })` とします
+- `a.fft`(マイク)と `mouse` は使えません。音には `assets.audio` の解析結果を関数で渡します
+
+### HTML
+
+- `renderer: "html"`。`g` は普通の div です。`setup` で `g.innerHTML` に要素と `<style>` を置き、`draw` で時刻 t の状態にします(`templates/html-basic`)。縦書き、ルビ、SVG、影、`perspective` などブラウザの表現が使えます
+- CSS アニメーション(`@keyframes`)は、アプリがレイヤー時刻に合わせて動かします。`transition` は時刻だけで決まらないので、すぐ終わった状態になります
+- `<style>` は文書全体に効きます。ほかの html レイヤーとぶつからないクラス名にし、`body` や `*` には書かないでください
+- 画像は `assets.url("a.png")`、フォントは `assets.font()` で読みます。`<video>` と GIF は時刻に合わせられないので、`assets.video` を別のレイヤーで使います
 
 ### 音に合わせる
 
@@ -287,6 +302,8 @@ export default defineSketch({
 | --- | --- |
 | `templates/p5-basic` | p5で円を回す |
 | `templates/canvas2d-basic` | Canvas2Dで線を流す |
+| `templates/hydra-basic` | Hydra の模様に前のフレームを混ぜる |
+| `templates/html-basic` | HTML と CSS アニメーションで題名を出す |
 | `templates/video-basic` | 動画素材を画面に合わせて置く |
 | `templates/shader-basic` | ISFで同心円を描く |
 

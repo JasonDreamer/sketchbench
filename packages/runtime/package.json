@@ -11,6 +11,7 @@
     }
   },
   "dependencies": {
+    "hydra-synth": "1.4.0",
     "mediabunny": "1.65.2",
     "opentype.js": "^2.0.0",
     "p5": "2.3.4"

@@ -1,15 +1,28 @@
 // レンダラー: スケッチの g(描画コンテキスト)と canvas を用意する。
-// canvas2d / webgl / p5 / shader(ISF)。three・html・hydra は後のフェーズ。
+// canvas2d / webgl / p5 / shader(ISF)/ hydra(hydra.ts)/ html(html.ts)。three は後のフェーズ。
 
 import { advanceTo, now } from "./clock.js";
-import { IsfProgram } from "./isf.js";
+import { createHtml } from "./html.js";
+import { createHydra } from "./hydra.js";
+import { IsfProgram, type FeedbackProg } from "./isf.js";
+
+/** 描くフレームの時刻(自分で時刻を進めるレンダラーに渡す) */
+export interface FrameInfo {
+  /** レイヤー時刻(秒) */
+  t: number;
+  fps: number;
+}
 
 export interface Renderer {
   kind: string;
   canvas: HTMLCanvasElement;
   g: any;
   /** 1フレーム描く。drawはスケッチのdraw(gを使う) */
-  frame(draw: () => unknown): Promise<void>;
+  frame(draw: () => unknown, info: FrameInfo): Promise<void>;
+  /** setup が終わったあとに1回 */
+  ready?(): void;
+  /** 前のフレームの結果を使っているなら、その保存と復元(使っていなければ null) */
+  readonly feedback?: FeedbackProg | null;
   dispose(): void;
 }
 
@@ -20,7 +33,7 @@ function makeCanvas(w: number, h: number): HTMLCanvasElement {
   return c;
 }
 
-export async function createRenderer(kind: string, w: number, h: number, host: HTMLElement): Promise<Renderer> {
+export async function createRenderer(kind: string, w: number, h: number, host: HTMLElement, mode: string): Promise<Renderer> {
   switch (kind) {
     case "canvas2d": {
       const canvas = makeCanvas(w, h);
@@ -38,8 +51,12 @@ export async function createRenderer(kind: string, w: number, h: number, host: H
     }
     case "p5":
       return createP5(w, h, host);
+    case "hydra":
+      return createHydra(w, h, mode === "sequential");
+    case "html":
+      return createHtml(w, h);
     default:
-      throw new Error(`未対応のrenderer: ${kind}(フェーズ1は canvas2d・webgl・p5・shader)`);
+      throw new Error(`未対応のrenderer: ${kind}(使えるのは canvas2d・webgl・p5・hydra・html)`);
   }
 }
 
@@ -103,7 +120,7 @@ export function createIsf(source: string, meta: any, w: number, h: number): Rend
   let state = { values: {} as Record<string, any>, time: 0, delta: 0, frame: 0, images: {} as Record<string, HTMLCanvasElement | null> };
   const imageNames = prog.inputs.filter((i) => i.type === "image").map((i) => i.name);
   return {
-    kind: "shader", canvas, g: gl, persistent: prog.persistent, prog,
+    kind: "shader", canvas, g: gl, persistent: prog.persistent, prog, feedback: prog.persistent ? prog : null,
     setUniforms(values, time, delta, frame, inputs) {
       const images: Record<string, HTMLCanvasElement | null> = {};
       for (const n of imageNames) images[n] = inputs?.layer(n) ?? null;
